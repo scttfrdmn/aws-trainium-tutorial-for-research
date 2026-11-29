@@ -358,23 +358,12 @@ def test_cli_predict_dry_run_and_config_error(tmp_path, monkeypatch, capsys):
     assert run.main([*base[:-3], "--core", "9", "--dry-run"], executor=Exec()) == 2
 
 
-def test_cli_rejects_bad_seed():
-    with pytest.raises(SystemExit):
-        run.main(
-            [
-                "predict",
-                "--backend",
-                "gpu",
-                "--target-id",
-                "x",
-                "--input",
-                "x",
-                "--out-dir",
-                "x",
-                "--seed",
-                "3",
-            ]
-        )
+def test_cli_rejects_bad_seed(tmp_path):
+    argv = ["predict", "--backend", "gpu", "--target-id", "x", "--input", "x",
+            "--out-dir", str(tmp_path / "x"), "--seed"]  # fmt: skip
+    with pytest.raises(SystemExit):  # not an oracle seed at all
+        run.main([*argv, "99"])
+    assert run.main([*argv, "3"]) == 2  # an extra seed needs --accuracy-only
 
 
 def test_batch_dry_run_shards_over_cores(tmp_path, monkeypatch):
@@ -609,3 +598,14 @@ def test_diagnostic_options_reach_boltz_and_the_wrapper(tmp_path):
     assert (
         "--dump-steps" not in plain.argv and "--max_parallel_samples" not in plain.argv
     )
+
+
+def test_predict_accuracy_only_extra_seed(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "capture_manifest", fake_manifest)
+    (tmp_path / "T1031.yaml").write_text("version: 1\n")
+    argv = ["predict", "--backend", "neuron", "--lnc", "2", "--core", "2", "--seed", "4", "--target-id", "T1031",
+            "--input", str(tmp_path / "T1031.yaml"), "--out-dir", str(tmp_path / "o"), "--dry-run"]  # fmt: skip
+    assert run.main(argv) == 2  # seed 4 is not a comparison seed
+    assert run.main([*argv, "--accuracy-only"]) == 0
+    doc = json.loads((tmp_path / "o" / "result.json").read_text())
+    assert doc["accuracy_only"] is True and doc["seed"] == 4

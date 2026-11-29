@@ -174,6 +174,8 @@ def predict(
         doc["max_parallel_samples"] = cfg.max_parallel_samples
     if cfg.dump_steps is not None:
         doc["step_dump"] = str(cfg.dump_steps)
+    if cfg.accuracy_only:
+        doc["accuracy_only"] = True
     if cfg.backend == "cpu":
         doc["oracle_key"] = {"boltz": pins.BOLTZ, "targets_sha256": digest}
 
@@ -288,6 +290,7 @@ def _cfg(ns: argparse.Namespace, **over: Any) -> backends.RunConfig:
         "max_parallel_samples_cap": ns.cap_parallel_samples,
         "max_parallel_samples": ns.max_parallel_samples,
         "dump_steps": Path(ns.dump_steps) if ns.dump_steps else None,
+        "accuracy_only": getattr(ns, "accuracy_only", False),
         "nim": ns.nim,
         "alignment_dir": Path(ns.alignment_dir) if ns.alignment_dir else None,
         "template_mmcif_dir": Path(ns.template_mmcif_dir)
@@ -303,7 +306,14 @@ def _cfg(ns: argparse.Namespace, **over: Any) -> backends.RunConfig:
 
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--backend", choices=schema.BACKENDS, required=True)
-    p.add_argument("--seed", type=int, choices=pins.SEEDS, required=True)
+    p.add_argument(
+        "--seed", type=int, choices=pins.ORACLE_SEEDS, required=True,
+        help="0-1 for comparison rows; 2-14 only with --accuracy-only",
+    )  # fmt: skip
+    p.add_argument(
+        "--accuracy-only", action="store_true",
+        help="extra-seed accuracy run: any oracle seed, never a cost-table row",
+    )  # fmt: skip
     p.add_argument("--ds", type=int, default=1, help="diffusion samples (1 or 5)")
     p.add_argument("--sampling-steps", type=int, default=pins.SAMPLING_STEPS)
     p.add_argument("--lnc", type=int, choices=(1, 2))
