@@ -43,6 +43,8 @@ class RunConfig:
     max_parallel_samples: int | None = None
     # write every denoising step's coordinates here (harness.entry --dump-steps); diagnostics
     dump_steps: Path | None = None
+    # accuracy-only runs may use the extra oracle seeds on any backend; they are never cost rows
+    accuracy_only: bool = False
     nim: bool = False
     # A labelled secondary run (e.g. "msa2048"); primary rows have no variant.
     variant: str | None = None
@@ -274,7 +276,7 @@ def build(c: RunConfig) -> Invocation:
     """Dispatch on backend, enforcing the shared rules first."""
     if c.backend not in BUILDERS:
         raise ConfigError(f"unknown backend {c.backend!r}")
-    allowed = pins.ORACLE_SEEDS if c.backend == "cpu" else pins.SEEDS
+    allowed = pins.ORACLE_SEEDS if c.backend == "cpu" or c.accuracy_only else pins.SEEDS
     if c.seed not in allowed:
         raise ConfigError(f"seed must be one of {allowed} for backend {c.backend!r}")
     if (

@@ -201,7 +201,11 @@ def build_rows(
     )
     for res in sorted(results_root.rglob("result.json")):
         doc = _load(res)
-        if doc["backend"] == "cpu" or doc["status"] == "dry-run":
+        if (
+            doc["backend"] == "cpu"
+            or doc["status"] == "dry-run"
+            or doc.get("accuracy_only")
+        ):
             continue
         inst, _, _ = _prices(res, doc)
         key = (

@@ -179,3 +179,17 @@ def test_cpu_layout_and_config_passthrough(tmp_path):
         d["env"]["BOLTZ_FIX_MAX_PARALLEL_SAMPLES"] == "1"
         and d["env"]["BOLTZ_NEURON_ATOM_GRAPH_BREAK"] == "1"
     )
+
+
+def test_accuracy_only_allows_extra_seeds_and_is_never_a_cost_row(tmp_path):
+    with pytest.raises(backends.ConfigError, match="seed must be one of"):
+        go(tmp_path, fake_exec(), seed=3)
+    res = go(tmp_path, fake_exec(), seed=3, accuracy_only=True)
+    g = tmp_path / "out" / res["run_group"]
+    d = json.loads((g / "A" / "result.json").read_text())
+    assert (
+        d["accuracy_only"] is True and d["seed"] == 3 and res["accuracy_only"] is True
+    )
+    from harness import cost_table as ct
+
+    assert ct.build_rows(tmp_path / "out", TARGETS, {}, {}) == []

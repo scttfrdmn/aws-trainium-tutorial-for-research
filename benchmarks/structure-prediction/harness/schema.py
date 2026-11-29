@@ -61,6 +61,7 @@ RESULT_FIELDS: dict[str, tuple[tuple[Any, ...], bool]] = {
     # diagnostics (#106), optional
     "max_parallel_samples": ((int, None), False),
     "step_dump": ((str, None), False),
+    "accuracy_only": ((bool, None), False),
 }
 
 COST_COLUMNS = (
@@ -116,8 +117,8 @@ class SchemaError(ValueError):
 def _type_ok(value: Any, types: tuple[Any, ...]) -> bool:
     if value is None:
         return None in types
-    if isinstance(value, bool):  # bool is an int subclass; never a valid number here
-        return False
+    if isinstance(value, bool):  # bool is an int subclass: valid only where bool is listed
+        return bool in types
     return isinstance(value, tuple(t for t in types if t is not None))
 
 
