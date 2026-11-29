@@ -118,6 +118,7 @@ def run_warmbatch(
     cap_parallel_samples: bool = False,
     max_parallel_samples: int | None = None,
     cpu_layout: str = "floor",
+    accuracy_only: bool = False,
 ) -> dict[str, Any]:
     """Run the in-process warm batch and write one result.json per target plus group.json.
 
@@ -187,6 +188,7 @@ def run_warmbatch(
             max_msa_seqs=max_msa_seqs,
             max_parallel_samples_cap=cap_parallel_samples,
             max_parallel_samples=max_parallel_samples,
+            accuracy_only=accuracy_only,
         )
         inv = backends.build(cfg)
         env = dict(inv.env)
@@ -255,6 +257,8 @@ def run_warmbatch(
                 timing_method="in-process-warm",
                 max_parallel_samples=max_parallel_samples,
             )
+            if accuracy_only:
+                doc["accuracy_only"] = True
             doc["env"] = env
             if dry_run:
                 doc["status"] = "dry-run"
@@ -317,6 +321,7 @@ def run_warmbatch(
         "max_parallel_samples": max_parallel_samples,
         "cap_parallel_samples": cap_parallel_samples,
         "cpu_layout": cpu_layout if backend == "neuron" else None,
+        "accuracy_only": accuracy_only,
         "mps": _mps_active() if backend == "gpu" else None,
         "cpu_sets": cpus,
         "shards": shards,

@@ -430,7 +430,14 @@ def main(argv: Sequence[str] | None = None, executor: Executor = execute) -> int
     pw.add_argument("--inputs", type=Path, required=True)
     pw.add_argument("--targets-json", type=Path, required=True)
     pw.add_argument("--out-root", type=Path, required=True)
-    pw.add_argument("--seed", type=int, choices=pins.SEEDS, required=True)
+    pw.add_argument(
+        "--seed", type=int, choices=pins.ORACLE_SEEDS, required=True,
+        help="0-1 for comparison rows; 2-14 only with --accuracy-only",
+    )  # fmt: skip
+    pw.add_argument(
+        "--accuracy-only", action="store_true",
+        help="extra-seed accuracy run: any oracle seed, never a cost-table row",
+    )  # fmt: skip
     pw.add_argument("--ds", type=int, default=1)
     pw.add_argument("--lnc", type=int, choices=(1, 2))
     pw.add_argument("--workers", type=int, default=1)
@@ -501,6 +508,7 @@ def main(argv: Sequence[str] | None = None, executor: Executor = execute) -> int
                 cap_parallel_samples=ns.cap_parallel_samples,
                 max_parallel_samples=ns.max_parallel_samples,
                 cpu_layout=ns.cpu_layout,
+                accuracy_only=ns.accuracy_only,
             )
         except backends.ConfigError as exc:
             print(f"config error: {exc}", file=sys.stderr)
