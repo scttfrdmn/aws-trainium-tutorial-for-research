@@ -117,7 +117,8 @@ class SchemaError(ValueError):
 def _type_ok(value: Any, types: tuple[Any, ...]) -> bool:
     if value is None:
         return None in types
-    if isinstance(value, bool):  # bool is an int subclass: valid only where bool is listed
+    # bool is an int subclass: valid only where a field lists bool
+    if isinstance(value, bool):
         return bool in types
     return isinstance(value, tuple(t for t in types if t is not None))
 
