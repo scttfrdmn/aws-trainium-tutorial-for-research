@@ -1,25 +1,40 @@
 #!/usr/bin/env python3
-"""Data-parallel training across NeuronCores (PyTorch/XLA DDP on Trainium).
+"""Data-parallel training across NeuronCores (native PyTorch DDP on TorchNeuron, or PyTorch/XLA DDP).
 
 This fills the most conspicuous gap in the tutorial: a **real multi-NeuronCore** training example.
 It's the data-parallel sibling of the validated single-core NER example — same task (disease NER on
 NCBI-disease), same Trainium-native rules (eager attention for bf16, fixed shapes), but sharded
-across the cores of one instance with PyTorch/XLA's distributed data parallel.
+across the cores of one instance with distributed data parallel.
 
 Why this matters: `trn1.2xlarge` has 2 NeuronCores; `trn1.32xlarge` has 32. Single-core training
 leaves most of the chip idle. DDP replicates the model per core and averages gradients each step.
 
-Launch mechanism (the AWS-recommended one for torch-neuronx / XLA):
+Launch mechanism (torchrun, one process per NeuronCore):
 
-    torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py     # 2 cores (trn1.2xlarge)
+    torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py     # 2 cores
     torchrun --nproc_per_node=32 examples/distributed/data_parallel_ner.py    # 32 cores (trn1.32xlarge)
 
 `--nproc_per_node` = number of NeuronCores to use. Run `neuron-ls` to see how many you have.
 
-CPU/off-hardware: this script is import-safe and exposes `run(config)` for the validation harness,
-but DDP itself needs the XLA runtime — run the real thing with torchrun on a Neuron instance.
+``DDP_DEVICE`` picks the path. The default, ``auto``, runs native DDP on TorchNeuron if it is
+available, else PyTorch/XLA DDP if torch_xla is importable, else native DDP on CPU over gloo (and
+logs which). ``neuron`` / ``xla`` / ``cpu`` force one.
 
-Key XLA-DDP pieces (vs. single-core training):
+Native PyTorch DDP (``neuron``, the default path on Trn2/Trn3; and ``cpu``):
+``dist.init_process_group(backend=DDP_PG_BACKEND)`` -- default ``"neuron"`` on TorchNeuron (``gloo``
+and ``nccl`` fail there), ``"gloo"`` on CPU -- then ``torch.nn.parallel.DistributedDataParallel``
+(gradient all-reduce happens in ``backward``), plain ``optimizer.step()``, ``dist.barrier()``.
+Verified on trn2.3xlarge / Neuron 2.33 (TorchNeuron, AWS's native backend, public beta): eval_f1
+0.833 with replicas in sync.
+
+    # TorchNeuron (Trn2/Trn3) -- what `auto` picks there:
+    torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
+
+    # Laptop, 2 CPU processes over gloo (proves the DDP code path end to end):
+    DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1 \\
+        torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
+
+PyTorch/XLA DDP (``xla``; optional, and the only option on Trn1). Key pieces vs. single-core:
   * `torch.distributed.init_process_group(backend="xla")` — the Neuron/XLA collective backend.
   * `DistributedSampler` — each core sees a disjoint shard of the data (with drop_last for fixed shapes).
   * `xm.optimizer_step(optimizer)` — applies grads AND all-reduces them across cores in one call.
@@ -27,19 +42,10 @@ Key XLA-DDP pieces (vs. single-core training):
   * Checkpoint from rank 0 only, via `xm._maybe_convert_to_cpu` then `torch.save` (the
     Neuron-correct way to serialize XLA tensors).
 
-Native PyTorch DDP (opt-in; TorchNeuron is BETA). PyTorch/XLA above is the default, documented
-path. Setting ``DDP_DEVICE`` to ``"cpu"`` or ``"neuron"`` switches to plain PyTorch distributed:
-``dist.init_process_group(backend=DDP_PG_BACKEND)``, ``torch.nn.parallel.DistributedDataParallel``
-(gradient all-reduce happens in ``backward``), plain ``optimizer.step()``, ``dist.barrier()``.
+    DDP_DEVICE=xla torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
 
-    # Laptop, 2 CPU processes over gloo (proves the DDP code path end to end):
-    DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1 \\
-        torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
-
-    # TorchNeuron (Trn2/Trn3, beta). The process-group backend name is UNVERIFIED -- discover it on
-    # hardware (validation/torchneuron_facts.py records the available backends) and pass it in:
-    DDP_DEVICE=neuron DDP_PG_BACKEND=<name> \\
-        torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
+CPU/off-hardware: this script is import-safe and exposes `run(config)` for the validation harness;
+outside torchrun it prints how to launch and returns no metrics.
 
 Sources (public): the torch-neuronx DDP BERT tutorial (torchrun + `_mp_fn`, MpDeviceLoader,
 `xm._maybe_convert_to_cpu` + torch.save) and PyTorch/XLA distributed docs. See
@@ -58,8 +64,7 @@ if _ROOT not in _sys.path:
     _sys.path.insert(0, _ROOT)
 
 import os
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 # Reuse the validated example's data + metric code so the two stay consistent.
@@ -89,11 +94,12 @@ class DDPConfig:
     seed: int = 42
     max_train_samples: int | None = None
     max_eval_samples: int | None = None
-    # "xla" (default, documented: PyTorch/XLA DDP) | "neuron" (TorchNeuron native DDP, BETA,
-    # Trn2/Trn3) | "cpu" (native DDP over gloo -- laptop proof of the code path).
-    device: str = "xla"
+    # "auto" (default: TorchNeuron native DDP if available, else PyTorch/XLA DDP, else cpu) |
+    # "neuron" (TorchNeuron native DDP, Trn2/Trn3) | "xla" (PyTorch/XLA DDP, Trn1/Trn2) |
+    # "cpu" (native DDP over gloo -- laptop proof of the code path).
+    device: str = "auto"
     # Process-group backend for the native path (the "xla" path always uses "xla").
-    # None => "gloo" on cpu; REQUIRED for "neuron" (the TorchNeuron name is unverified).
+    # None => "neuron" on neuron, "gloo" on cpu (see DEFAULT_PG_BACKENDS).
     pg_backend: str | None = None
     # Native path, device="neuron" only: route the forward through torch.compile(backend="neuron").
     compile: bool = False
@@ -107,58 +113,49 @@ class DDPConfig:
         return cls(**{k: v for k, v in cfg.items() if k in known})
 
 
-NATIVE_DEVICES = ("cpu", "neuron")
-# Comma-separated candidate names to probe for device="neuron" when DDP_PG_BACKEND isn't set. There
-# is deliberately NO built-in default list: the TorchNeuron process-group backend name has not been
-# verified on hardware, and silently picking a guessed name would turn a config error into a hang
-# or a confusing c10d failure. Only names the running torch reports as available are accepted.
-PG_BACKEND_CANDIDATES_ENV = "DDP_PG_BACKEND_CANDIDATES"
+# Default process-group backend per native-DDP device. "neuron" is TorchNeuron's collective backend
+# (verified on trn2.3xlarge / Neuron 2.33; gloo and nccl fail there). DDP_PG_BACKEND overrides.
+DEFAULT_PG_BACKENDS = {"neuron": "neuron", "cpu": "gloo"}
 
 
-def resolve_pg_backend(
-    device: str,
-    pg_backend: str | None = None,
-    candidates: Sequence[str] | None = None,
-    is_available: Callable[[str], bool] | None = None,
-) -> str:
+def resolve_ddp_device(device: str) -> str:
+    """Map ``device="auto"`` to a DDP path: ``"neuron"``, else ``"xla"``, else ``"cpu"``.
+
+    Explicit ``"neuron"``/``"xla"``/``"cpu"`` pass through unchanged. The auto choice is logged
+    once (rank 0) in the same form as ``_device.resolve_device``.
+    """
+    if device != "auto":
+        return device
+    from examples.use_cases._device import auto_backend
+
+    chosen = auto_backend()
+    if os.environ.get("RANK", "0") == "0":
+        print(f"[device] device=auto -> {chosen}")
+    return chosen
+
+
+def resolve_pg_backend(device: str, pg_backend: str | None = None) -> str:
     """Pick the ``torch.distributed`` process-group backend for ``device``. Pure (no torch import).
 
-    * ``"xla"`` -> ``"xla"`` (the default, documented path; unchanged).
-    * ``"cpu"`` -> ``pg_backend`` if given, else ``"gloo"``.
-    * ``"neuron"`` -> ``pg_backend`` if given (honored verbatim). Otherwise the first of
-      ``candidates`` that ``is_available`` accepts; with no explicit name and no available
-      candidate, raise -- the name must be discovered on hardware, never guessed.
+    * ``"xla"`` -> ``"xla"`` (always; a conflicting ``pg_backend`` is rejected).
+    * ``"neuron"`` / ``"cpu"`` -> ``pg_backend`` if given (honored verbatim), else ``"neuron"`` /
+      ``"gloo"``.
+
+    ``device`` is a resolved path: map ``"auto"`` through :func:`resolve_ddp_device` first.
     """
     if device == "xla":
         if pg_backend and pg_backend != "xla":
             raise ValueError(
                 f"DDP_PG_BACKEND={pg_backend!r} conflicts with device='xla' (which always uses "
-                "the 'xla' backend). Set DDP_DEVICE=cpu|neuron for the native path."
+                "the 'xla' backend). Set DDP_DEVICE=neuron|cpu for the native path."
             )
         return "xla"
-    if device not in NATIVE_DEVICES:
+    if device not in DEFAULT_PG_BACKENDS:
         raise ValueError(
-            f"Unknown DDP device {device!r}; expected 'xla' (default), 'neuron' (beta), or 'cpu'."
+            f"Unknown DDP device {device!r}; DDP_DEVICE must be 'auto' (default), 'neuron', "
+            "'xla', or 'cpu' (auto is resolved to one of the others before this point)."
         )
-    if pg_backend:
-        return pg_backend
-    if device == "cpu":
-        return "gloo"
-    # device == "neuron" with no explicit name: probe candidates, never guess.
-    tried = [c.strip() for c in (candidates or []) if c and c.strip()]
-    if is_available is not None:
-        for name in tried:
-            if is_available(name):
-                return name
-    raise ValueError(
-        "DDP_DEVICE=neuron needs an explicit process-group backend: set DDP_PG_BACKEND=<name>. "
-        "The TorchNeuron (native backend, beta) collective backend name is UNVERIFIED in this "
-        "tutorial and is not guessed. Discover it on a Trn2/Trn3 instance -- "
-        "validation/torchneuron_facts.py records the process-group backends torch reports there -- "
-        f"or list names to probe in {PG_BACKEND_CANDIDATES_ENV} (comma-separated; only names "
-        "torch.distributed reports as available are used)."
-        + (f" Probed and unavailable: {tried}." if tried else "")
-    )
+    return pg_backend or DEFAULT_PG_BACKENDS[device]
 
 
 def _build_sharded_loaders(cfg: DDPConfig, tokenizer, label_names, world_size, rank):
@@ -209,12 +206,13 @@ def _build_sharded_loaders(cfg: DDPConfig, tokenizer, label_names, world_size, r
     return train_loader, eval_loader, train_sampler
 
 
-def train_ddp(cfg: DDPConfig) -> dict[str, float]:
+def train_ddp(cfg: DDPConfig) -> dict[str, Any]:
     """The per-process training function (one process per core). Returns rank-0 metrics.
 
-    ``cfg.device == "xla"`` (default) runs the PyTorch/XLA path; ``"cpu"``/``"neuron"`` run the
-    opt-in native-PyTorch DDP path.
+    ``cfg.device`` is resolved first (``"auto"`` -> neuron | xla | cpu). ``"xla"`` runs the
+    PyTorch/XLA path; ``"neuron"``/``"cpu"`` run the native-PyTorch DDP path.
     """
+    cfg = replace(cfg, device=resolve_ddp_device(cfg.device))
     if cfg.device == "xla":
         # Reject a conflicting DDP_PG_BACKEND early; the XLA path itself is unchanged.
         resolve_pg_backend("xla", cfg.pg_backend)
@@ -222,8 +220,8 @@ def train_ddp(cfg: DDPConfig) -> dict[str, float]:
     return _train_ddp_native(cfg)
 
 
-def _train_ddp_xla(cfg: DDPConfig) -> dict[str, float]:
-    """PyTorch/XLA DDP (the default, documented path)."""
+def _train_ddp_xla(cfg: DDPConfig) -> dict[str, Any]:
+    """PyTorch/XLA DDP (optional; the only option on Trn1)."""
     import time
 
     import torch
@@ -313,9 +311,10 @@ def _train_ddp_xla(cfg: DDPConfig) -> dict[str, float]:
     total_samples = steps_per_core * cfg.per_core_batch_size * world_size
 
     # Evaluate + checkpoint on rank 0 only.
-    metrics: dict[str, float] = {}
+    metrics: dict[str, Any] = {}
     if rank == 0:
-        metrics = _evaluate(model, eval_loader, device, "xla", label_names)
+        metrics = {"backend": "xla"}
+        metrics.update(_evaluate(model, eval_loader, device, "xla", label_names))
         metrics["world_size"] = float(world_size)
         metrics["train_wall_s"] = round(train_wall, 2)
         metrics["train_throughput_samples_s"] = (
@@ -350,14 +349,14 @@ def _native_device(device: str, local_rank: int):
 
     if device == "cpu":
         return torch.device("cpu")
-    # device == "neuron" (BETA, UNVERIFIED on hardware): one process per NeuronCore, indexed by
-    # LOCAL_RANK. If NEURON_RT_VISIBLE_CORES scopes each process to a single core, that process
-    # sees only index 0 -- so fall back to the bare "neuron" device when the index is out of range.
+    # device == "neuron": one process per NeuronCore, indexed by LOCAL_RANK. If
+    # NEURON_RT_VISIBLE_CORES scopes each process to a single core, that process sees only index 0
+    # -- so fall back to the bare "neuron" device when the index is out of range.
     neuron = getattr(torch, "neuron", None)
     if neuron is None or not neuron.is_available():
         raise RuntimeError(
             "DDP_DEVICE=neuron but TorchNeuron isn't available (torch.neuron missing or no "
-            "devices). It's a beta backend for Trn2/Trn3; use the default XLA path otherwise."
+            "devices). TorchNeuron is Trn2/Trn3 only; on Trn1 use DDP_DEVICE=xla (PyTorch/XLA)."
         )
     count = getattr(neuron, "device_count", lambda: 0)()
     if count and local_rank < count:
@@ -365,8 +364,8 @@ def _native_device(device: str, local_rank: int):
     return torch.device("neuron")
 
 
-def _train_ddp_native(cfg: DDPConfig) -> dict[str, float]:
-    """Native PyTorch DDP: cpu (gloo, laptop) or TorchNeuron (beta). Opt-in only."""
+def _train_ddp_native(cfg: DDPConfig) -> dict[str, Any]:
+    """Native PyTorch DDP: TorchNeuron (the default path on Trn2/Trn3) or cpu (gloo, laptop)."""
     import time
 
     import torch
@@ -380,13 +379,7 @@ def _train_ddp_native(cfg: DDPConfig) -> dict[str, float]:
 
     from examples.use_cases._device import wrap_model
 
-    candidates = os.environ.get(PG_BACKEND_CANDIDATES_ENV, "").split(",")
-    pg_backend = resolve_pg_backend(
-        cfg.device,
-        cfg.pg_backend,
-        candidates=candidates,
-        is_available=getattr(dist, "is_backend_available", None),
-    )
+    pg_backend = resolve_pg_backend(cfg.device, cfg.pg_backend)
 
     torch.manual_seed(cfg.seed)
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -420,8 +413,9 @@ def _train_ddp_native(cfg: DDPConfig) -> dict[str, float]:
         label2id={n: i for i, n in enumerate(label_names)},
         attn_implementation=cfg.attn_implementation,
     ).to(device)
-    # device_ids is only meaningful for single-device CUDA modules: None for cpu and (unverified)
-    # neuron. DDP broadcasts rank 0's weights at construction and all-reduces grads in backward().
+    # device_ids is only meaningful for single-device CUDA modules: None for cpu and neuron (as run on
+    # trn2.3xlarge). DDP broadcasts rank 0's weights at construction and all-reduces grads in
+    # backward().
     ddp_model = DDP(model, device_ids=None)
     # bf16 autocast (+ optional torch.compile) on neuron; a no-op pair on cpu.
     fwd, amp = wrap_model(ddp_model, backend, compile=cfg.compile)
@@ -472,7 +466,7 @@ def _train_ddp_native(cfg: DDPConfig) -> dict[str, float]:
     gathered: list[Any] = [None] * world_size
     dist.all_gather_object(gathered, checksum)
 
-    metrics: dict[str, float] = {}
+    metrics: dict[str, Any] = {}
     if rank == 0:
         tol = 1e-6 * max(1.0, abs(gathered[0]))
         in_sync = all(abs(c - gathered[0]) <= tol for c in gathered)
@@ -480,8 +474,11 @@ def _train_ddp_native(cfg: DDPConfig) -> dict[str, float]:
         # Evaluate the unwrapped module on rank 0 alone (DDP's forward may issue collectives the
         # other ranks wouldn't join).
         eval_fwd, eval_amp = wrap_model(model, backend, compile=cfg.compile)
-        metrics = _evaluate(
-            model, eval_loader, device, backend, label_names, eval_fwd, eval_amp
+        metrics = {"backend": backend}
+        metrics.update(
+            _evaluate(
+                model, eval_loader, device, backend, label_names, eval_fwd, eval_amp
+            )
         )
         metrics["world_size"] = float(world_size)
         metrics["replicas_in_sync"] = float(in_sync)
@@ -503,19 +500,22 @@ def _train_ddp_native(cfg: DDPConfig) -> dict[str, float]:
     return metrics
 
 
-def run(config: dict | None = None) -> dict[str, float]:
+def run(config: dict | None = None) -> dict[str, Any]:
     """Harness entrypoint.
 
     NOTE: real DDP must be launched with `torchrun --nproc_per_node=<cores>` so each NeuronCore gets
     its own process. When this `run()` is called inside an existing torchrun context (RANK set), it
-    drives one process. Outside torchrun there's nothing to parallelize, so it explains how to launch.
+    drives one process; rank 0 returns the metrics, incl. ``backend`` ("neuron" | "xla" | "cpu",
+    what actually ran). Outside torchrun there's nothing to parallelize, so it explains how to
+    launch and returns ``{}``.
     """
     cfg = DDPConfig.from_dict(config)
     if "RANK" not in os.environ and "LOCAL_RANK" not in os.environ:
         print(
             "This is a distributed example. Launch it with torchrun on a Neuron instance:\n"
             "    torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py\n"
-            "(--nproc_per_node = number of NeuronCores; see `neuron-ls`).\n"
+            "(--nproc_per_node = number of NeuronCores; see `neuron-ls`. The default "
+            "DDP_DEVICE=auto uses TorchNeuron if available, else PyTorch/XLA.)\n"
             "Laptop proof of the native-DDP path (2 CPU processes over gloo):\n"
             "    DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1 torchrun --nproc_per_node=2 "
             "examples/distributed/data_parallel_ner.py"
@@ -531,9 +531,8 @@ def main() -> None:
     config without editing code: DDP_EPOCHS, DDP_PER_CORE_BATCH, DDP_MAX_TRAIN, DDP_MAX_EVAL,
     DDP_MAX_LENGTH.
 
-    Native-DDP knobs (opt-in; XLA stays the default): DDP_DEVICE ("xla" | "neuron" | "cpu"),
-    DDP_PG_BACKEND (process-group backend; default "gloo" on cpu, required for neuron),
-    DDP_PG_BACKEND_CANDIDATES (neuron only: comma-separated names to probe), DDP_COMPILE=1
+    Backend knobs: DDP_DEVICE ("auto" default | "neuron" | "xla" | "cpu"), DDP_PG_BACKEND
+    (native-path process-group backend; default "neuron" on neuron, "gloo" on cpu), DDP_COMPILE=1
     (neuron only: torch.compile). DDP_SMOKE=1 shrinks the run like NER_SMOKE (1 epoch, 64
     train/eval samples) and defaults the device to cpu; explicit DDP_* values still win.
     """

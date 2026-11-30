@@ -12,9 +12,9 @@ which ships per-antigen CSVs of `heavy_chain_seq`, `light_chain_seq`, and a cont
 We model the heavy chain (the dominant binding determinant) for one antigen complex at a time.
 
 What this demonstrates for Trainium users:
-    * A **protein language model** on the PyTorch/XLA path — proteins are just sequences over a
-      ~25-symbol amino-acid vocabulary, so ESM-2 is an ordinary transformer encoder. Same Trainium
-      lessons as the NLP examples apply directly.
+    * A **protein language model** on Trainium (TorchNeuron by default, PyTorch/XLA optional) —
+      proteins are just sequences over a ~25-symbol amino-acid vocabulary, so ESM-2 is an ordinary
+      transformer encoder. Same Trainium lessons as the NLP examples apply directly.
     * **Build in the form the hardware wants** — `attn_implementation="eager"` (HF v5 SDPA → `nan`
       on the Neuron bf16 path; verified on the NER example) and a **fixed `max_length` + `drop_last`**
       so every batch has identical shape and the graph compiles once.
@@ -69,11 +69,15 @@ class AntibodyConfig:
         "heavy_chain_seq"  # the chain we model (dominant binding determinant)
     )
     label_column: str = "binding_score"
-    # "xla" (Trainium, default) | "neuron" (TorchNeuron beta, Trn2/Trn3, opt-in) | "cpu" | "cuda"
-    device: str = "xla"
-    # TorchNeuron only (device="neuron"): torch.compile(backend="neuron") + bf16 autocast.
+    # "auto" (default: TorchNeuron if available, else PyTorch/XLA, else CPU) | "neuron" (TorchNeuron,
+    # Trn2/Trn3) | "xla" (PyTorch/XLA, Trn1/Trn2) | "cpu" | "cuda"
+    device: str = "auto"
+    # TorchNeuron only (device="neuron"): torch.compile(backend="neuron") and bf16 autocast.
     compile: bool = False
-    autocast_bf16: bool = True
+    # Off by default (fp32): bf16 autocast on TorchNeuron cost accuracy here -- spearman 0.354±0.023
+    # over 5 seeds, under the 0.40 gate, vs 0.430±0.091 in fp32 (trn2.3xlarge, issue #24). A no-op
+    # on XLA (bf16 comes from the compiler there) and CPU.
+    autocast_bf16: bool = False
     epochs: int = 8
     train_batch_size: int = 16
     eval_batch_size: int = 16
@@ -256,11 +260,11 @@ def _evaluate(model, loader, device, backend, fwd=None, amp=None) -> dict[str, f
     return {"spearman": sp, "pearson": pc, "mse": mse}
 
 
-def run(config: dict | None = None) -> dict[str, float]:
+def run(config: dict | None = None) -> dict[str, Any]:
     """Fine-tune ESM-2 to predict antibody binding affinity; return metrics (harness entrypoint).
 
     Gated metric: ``spearman`` (rank correlation between predicted and measured affinity on the
-    held-out split). Also reports Pearson, MSE, params, and timings.
+    held-out split). Also reports Pearson, MSE, params, timings, and ``backend`` (what ran).
     """
     import time
 
@@ -290,7 +294,7 @@ def run(config: dict | None = None) -> dict[str, float]:
     model = _build_model(cfg).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"   model params: {n_params / 1e6:.1f}M (encoder + regression head)")
-    # Only device="neuron" (TorchNeuron, beta) changes fwd/amp; on XLA fwd is the model itself.
+    # Only the TorchNeuron backend changes fwd/amp; on XLA/CPU fwd is the model itself.
     fwd, amp = wrap_model(
         model, backend, compile=cfg.compile, autocast_bf16=cfg.autocast_bf16
     )
@@ -344,6 +348,7 @@ def run(config: dict | None = None) -> dict[str, float]:
 
     eval_metrics = _evaluate(model, eval_loader, device, backend, fwd, amp)
     metrics = {
+        "backend": backend,
         "spearman": float(eval_metrics["spearman"]),
         "pearson": float(eval_metrics["pearson"]),
         "mse": float(eval_metrics["mse"]),
@@ -362,8 +367,8 @@ def run(config: dict | None = None) -> dict[str, float]:
 def main() -> None:
     """CLI entrypoint; ANTIBODY_SMOKE runs a tiny CPU configuration.
 
-    ANTIBODY_DEVICE=neuron opts into TorchNeuron (beta, Trn2/Trn3); ANTIBODY_COMPILE=1 adds
-    torch.compile. Both apply on top of ANTIBODY_SMOKE.
+    ANTIBODY_DEVICE picks the backend (auto | neuron | xla | cpu | cuda); ANTIBODY_COMPILE=1 adds
+    torch.compile on TorchNeuron. Both apply on top of ANTIBODY_SMOKE.
     """
     cfg: dict[str, Any] = {}
     if os.environ.get("ANTIBODY_SMOKE") or os.environ.get("NER_SMOKE"):

@@ -8,8 +8,10 @@ biomedical literature is a genuine, widely published task (literature mining, co
 pharmacovigilance), and NCBI-disease is a standard benchmark for it.
 
 What this demonstrates for Trainium users:
-    * The PyTorch/XLA training path on Trainium (`xm.xla_device()`, `xm.optimizer_step`,
-      `xm.mark_step`) -- the PyTorch 2.9 path as of Neuron SDK 2.33.0 (runs on Trn1 and Trn2).
+    * Both PyTorch backends for Trainium from one script. ``device="auto"`` (the default) runs on
+      TorchNeuron (the native ``"neuron"`` device, Trn2/Trn3, public beta as of Neuron SDK 2.33) when
+      it is installed, else on PyTorch/XLA (`xm.xla_device()`, `xm.optimizer_step`, `xm.mark_step`;
+      torch-neuronx 2.9, the only option on Trn1), else on CPU.
     * **Build in the form the hardware wants** -- the single most important lesson. Verified on a
       real trn1.2xlarge (re-run on Neuron 2.31.13 / transformers 5.13: eval_f1 0.8467; the bf16
       findings below first reproduced on 2.30):
@@ -42,6 +44,15 @@ Sizing: bert-base-cased on NCBI-disease fits comfortably on a single Trainium ch
 
 from __future__ import annotations
 
+# Allow `python examples/use_cases/<this>.py` as well as `-m`/the harness: put the repo root on
+# sys.path so the `examples.use_cases.*` imports below resolve when run as a plain script.
+import sys as _sys  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+_ROOT = str(_Path(__file__).resolve().parents[2])
+if _ROOT not in _sys.path:
+    _sys.path.insert(0, _ROOT)
+
 import os
 import random
 from dataclasses import dataclass, field
@@ -73,9 +84,9 @@ class NerConfig:
     dataset_revision: str | None = (
         DEFAULT_DATASET_REVISION  # parquet branch; bypasses loader script
     )
-    device: str = (
-        "xla"  # "xla" (Trainium) | "neuron" (TorchNeuron, Trn2/Trn3) | "cpu" | "cuda"
-    )
+    # "auto" (default: TorchNeuron if available, else PyTorch/XLA, else CPU) | "neuron" (TorchNeuron,
+    # Trn2/Trn3) | "xla" (PyTorch/XLA, Trn1/Trn2) | "cpu" | "cuda"
+    device: str = "auto"
     # TorchNeuron only (device="neuron"): run the model through torch.compile(backend="neuron")
     # instead of eager, and autocast to bf16 (the XLA path gets bf16 from the compiler instead).
     compile: bool = False
@@ -127,38 +138,6 @@ def _set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-
-
-def _resolve_device(requested: str):
-    """Return a torch device for the requested backend, falling back to CPU with a warning.
-
-    For Trainium, importing torch_xla and asking for its device is what places work on the
-    NeuronCores. If torch_xla isn't present (e.g. laptop), we fall back to CPU so the smoke path
-    still runs.
-    """
-    import torch
-
-    if requested == "xla":
-        try:
-            import torch_xla.core.xla_model as xm
-
-            return xm.xla_device(), "xla"
-        except ImportError:
-            print(
-                "⚠️  torch_xla not available; falling back to CPU (not a hardware run)."
-            )
-            return torch.device("cpu"), "cpu"
-    if requested == "neuron":
-        # TorchNeuron (torch-neuronx 2.13+): PyTorch autoloads the backend on `import torch`, and
-        # Trainium is an ordinary device named "neuron". Trn2/Trn3 only.
-        neuron = getattr(torch, "neuron", None)
-        if neuron is not None and neuron.is_available():
-            return torch.device("neuron"), "neuron"
-        print("⚠️  TorchNeuron not available; falling back to CPU (not a hardware run).")
-        return torch.device("cpu"), "cpu"
-    if requested == "cuda" and torch.cuda.is_available():
-        return torch.device("cuda"), "cuda"
-    return torch.device("cpu"), "cpu"
 
 
 def _align_labels_with_tokens(
@@ -330,11 +309,12 @@ def _evaluate(
     }
 
 
-def run(config: dict | None = None) -> dict[str, float]:
+def run(config: dict | None = None) -> dict[str, Any]:
     """Fine-tune and evaluate the NER model; return metrics (the harness entrypoint).
 
     Returns a flat dict including ``eval_f1`` (the gated metric), plus precision/recall, throughput,
-    and compile/wall timings. Designed to run identically on CPU (smoke) and Trainium (full).
+    compile/wall timings, and ``backend`` (what actually ran: "neuron" | "xla" | "cpu" | "cuda").
+    Designed to run identically on CPU (smoke) and Trainium (full).
     """
     import contextlib
     import time
@@ -342,9 +322,11 @@ def run(config: dict | None = None) -> dict[str, float]:
     import torch
     from transformers import AutoModelForTokenClassification, AutoTokenizer
 
+    from examples.use_cases._device import resolve_device
+
     cfg = NerConfig.from_dict(config)
     _set_seed(cfg.seed)
-    device, backend = _resolve_device(cfg.device)
+    device, backend = resolve_device(cfg.device)
     print(
         f"🧬 Biomedical NER fine-tune | model={cfg.model_name} | dataset={cfg.dataset_name} | device={backend}"
     )
@@ -408,7 +390,7 @@ def run(config: dict | None = None) -> dict[str, float]:
     else:
         device_train_loader = train_loader
 
-    # --- Training loop (PyTorch/XLA path on Trainium) ---------------------------------------
+    # --- Training loop (same code on TorchNeuron, PyTorch/XLA, and CPU) ---------------------
     # Best practices applied (see the Trainium Development chapter):
     #   * the bf16 nan is fixed UPSTREAM by attn_implementation="eager" (see model creation),
     #     NOT by the clipping/warmup below -- those are ordinary training-stability hygiene.
@@ -496,7 +478,8 @@ def run(config: dict | None = None) -> dict[str, float]:
     val_metrics = _evaluate(model, val_loader, device, backend, label_names, fwd, amp)
     test_metrics = _evaluate(model, test_loader, device, backend, label_names, fwd, amp)
 
-    metrics: dict[str, float] = {
+    metrics: dict[str, Any] = {
+        "backend": backend,
         "eval_f1": val_metrics["eval_f1"],
         "eval_precision": val_metrics["eval_precision"],
         "eval_recall": val_metrics["eval_recall"],
@@ -523,12 +506,7 @@ def run(config: dict | None = None) -> dict[str, float]:
 
 def main() -> None:
     """CLI: run with a sensible default config (override device via env for laptops)."""
-    cfg = {}
-    # NER_DEVICE=neuron runs on TorchNeuron (Trn2/Trn3); NER_COMPILE=1 adds torch.compile.
-    if os.environ.get("NER_DEVICE"):
-        cfg["device"] = os.environ["NER_DEVICE"]
-    if os.environ.get("NER_COMPILE"):
-        cfg["compile"] = os.environ["NER_COMPILE"] not in ("", "0")
+    cfg: dict[str, Any] = {}
     if os.environ.get("NER_SMOKE"):
         cfg = {
             "device": "cpu",
@@ -536,6 +514,12 @@ def main() -> None:
             "max_train_samples": 64,
             "max_eval_samples": 64,
         }
+    # NER_DEVICE picks the backend (auto | neuron | xla | cpu | cuda); NER_COMPILE=1 adds
+    # torch.compile on TorchNeuron. Both apply on top of NER_SMOKE.
+    if os.environ.get("NER_DEVICE"):
+        cfg["device"] = os.environ["NER_DEVICE"]
+    if os.environ.get("NER_COMPILE"):
+        cfg["compile"] = os.environ["NER_COMPILE"] not in ("", "0")
     run(cfg)
 
 

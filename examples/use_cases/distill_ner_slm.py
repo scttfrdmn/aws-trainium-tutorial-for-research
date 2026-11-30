@@ -11,9 +11,9 @@ dense transformer matmuls at fixed shapes — exactly the form the systolic arra
 (see [`cv_utilization_spike.py`](cv_utilization_spike.py) for why "shape the hardware wants" matters).
 
 What this demonstrates for Trainium users:
-    * **Distillation on the PyTorch/XLA path** — two models on device, a combined loss, one
-      `xm.optimizer_step()`/`xm.mark_step()` per step. The teacher runs in `torch.no_grad()` (no
-      backward), the student trains.
+    * **Distillation on Trainium** (TorchNeuron by default, PyTorch/XLA optional) — two models on
+      device, a combined loss, one optimizer step per step (`xm.optimizer_step()`/`xm.mark_step()`
+      on XLA). The teacher runs in `torch.no_grad()` (no backward), the student trains.
     * The standard distillation loss: a temperature-scaled **KL** term matching the student's logits
       to the teacher's soft labels, blended with the ordinary **CE** hard-label loss
       (`loss = α·CE + (1-α)·T²·KL`). Token classification ⇒ the KL is computed per (real) token.
@@ -87,8 +87,9 @@ class DistillConfig:
     )
     dataset_name: str = DEFAULT_DATASET
     dataset_revision: str | None = DEFAULT_DATASET_REVISION
-    # "xla" (Trainium, default) | "neuron" (TorchNeuron beta, Trn2/Trn3, opt-in) | "cpu" | "cuda"
-    device: str = "xla"
+    # "auto" (default: TorchNeuron if available, else PyTorch/XLA, else CPU) | "neuron" (TorchNeuron,
+    # Trn2/Trn3) | "xla" (PyTorch/XLA, Trn1/Trn2) | "cpu" | "cuda"
+    device: str = "auto"
     # TorchNeuron only (device="neuron"): torch.compile(backend="neuron") on teacher and student,
     # and bf16 autocast around both forwards.
     compile: bool = False
@@ -290,11 +291,12 @@ def _distillation_loss(student_logits, teacher_logits, labels, cfg: DistillConfi
     return loss, ce.detach(), kl.detach()
 
 
-def run(config: dict | None = None) -> dict[str, float]:
+def run(config: dict | None = None) -> dict[str, Any]:
     """Distill the NER teacher into a small student; return metrics (the harness entrypoint).
 
     Gated metric: ``student_f1`` (entity-level span F1 of the student on the validation split).
-    Also reports ``teacher_f1``, ``f1_retention`` (student/teacher), and the ``compression_ratio``.
+    Also reports ``teacher_f1``, ``f1_retention`` (student/teacher), the ``compression_ratio``, and
+    ``backend`` (what actually ran).
     """
     import time
 
@@ -416,6 +418,7 @@ def run(config: dict | None = None) -> dict[str, float]:
     retention = (student_f1 / teacher_f1) if teacher_f1 else 0.0
 
     metrics = {
+        "backend": backend,
         "student_f1": float(student_f1),
         "teacher_f1": float(teacher_f1),
         "f1_retention": float(retention),
@@ -455,8 +458,8 @@ class _NerLike:
 def main() -> None:
     """CLI entrypoint; DISTILL_SMOKE runs a tiny CPU configuration.
 
-    DISTILL_DEVICE=neuron opts into TorchNeuron (beta, Trn2/Trn3); DISTILL_COMPILE=1 adds
-    torch.compile. Both apply on top of DISTILL_SMOKE.
+    DISTILL_DEVICE picks the backend (auto | neuron | xla | cpu | cuda); DISTILL_COMPILE=1 adds
+    torch.compile on TorchNeuron. Both apply on top of DISTILL_SMOKE.
     """
     cfg: dict[str, Any] = {}
     if os.environ.get("DISTILL_SMOKE") or os.environ.get("NER_SMOKE"):

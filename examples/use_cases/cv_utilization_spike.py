@@ -49,6 +49,7 @@ import math
 import os
 import time
 from dataclasses import dataclass
+from typing import Any
 
 IMAGE_SIZE = (
     64  # 64x64x3 patches (same shape as the CV example); fixed -> static shapes
@@ -60,10 +61,14 @@ IN_CHANS = 3
 class SpikeConfig:
     """Knobs for the utilization spike."""
 
-    # "xla" (Trainium, default) | "neuron" (TorchNeuron beta, Trn2/Trn3, opt-in) | "cpu" | "cuda"
-    device: str = "xla"
-    # TorchNeuron only (device="neuron"): torch.compile(backend="neuron") + bf16 autocast.
-    compile: bool = False
+    # "auto" (default: TorchNeuron if available, else PyTorch/XLA, else CPU) | "neuron" (TorchNeuron,
+    # Trn2/Trn3) | "xla" (PyTorch/XLA, Trn1/Trn2) | "cpu" | "cuda"
+    device: str = "auto"
+    # TorchNeuron only (device="neuron"): torch.compile(backend="neuron") and bf16 autocast. Ignored
+    # on XLA (which always compiles the step graph) and CPU. Compiled by default because utilization
+    # should be measured on compiled code: on trn2.3xlarge the ViT/CNN ratio was 0.80 in TorchNeuron
+    # eager mode but 2.33 under torch.compile (this spike's gate is 2.0; issue #33).
+    compile: bool = True
     autocast_bf16: bool = True
     batch_size: int = 64
     warmup_steps: int = 5  # compile + reach steady state before timing
@@ -191,7 +196,7 @@ def measure_step_time(model, cfg: SpikeConfig, device, backend) -> float:
     from examples.use_cases._device import sync, wrap_model
 
     model = model.to(device).train()
-    # Only device="neuron" (TorchNeuron, beta) changes fwd/amp; on XLA fwd is the model itself.
+    # Only the TorchNeuron backend changes fwd/amp; on XLA/CPU fwd is the model itself.
     fwd, amp = wrap_model(
         model, backend, compile=cfg.compile, autocast_bf16=cfg.autocast_bf16
     )
@@ -227,8 +232,8 @@ def measure_step_time(model, cfg: SpikeConfig, device, backend) -> float:
     return (time.time() - t0) / cfg.timed_steps
 
 
-def run(config: dict | None = None) -> dict[str, float]:
-    """Run the CNN-vs-ViT utilization spike and return a flat metrics dict."""
+def run(config: dict | None = None) -> dict[str, Any]:
+    """Run the CNN-vs-ViT utilization spike and return a flat metrics dict (incl. ``backend``)."""
     import torch
 
     from examples.use_cases._device import resolve_device
@@ -275,8 +280,8 @@ def run(config: dict | None = None) -> dict[str, float]:
         else float("nan")
     )
     print(f"\n  → ViT achieves {ratio:.1f}x the CNN's TFLOP/s on the SAME device.")
-    # Only draw the conclusion the measurement supports (it held on XLA but not on TorchNeuron
-    # eager on Trn2, where the ratio was ~0.8 -- see issue #33).
+    # Only draw the conclusion the measurement supports (it held on XLA and on TorchNeuron with
+    # torch.compile, but not in TorchNeuron eager mode, where the ratio was ~0.8 -- see issue #33).
     if ratio >= 2.0:
         print(
             "    The hardware isn't slow — the small CNN just doesn't fill the 128x128 systolic array."
@@ -287,6 +292,7 @@ def run(config: dict | None = None) -> dict[str, float]:
             "    'small CNN under-fills the array' explanation on this backend/device."
         )
     return {
+        "backend": backend,
         "cnn_achieved_tflops": results["CNN"]["achieved_tflops"],
         "vit_achieved_tflops": results["ViT"]["achieved_tflops"],
         "vit_over_cnn_tflops": round(ratio, 3) if not math.isnan(ratio) else 0.0,
@@ -299,8 +305,8 @@ def run(config: dict | None = None) -> dict[str, float]:
 def main() -> None:
     """CLI entrypoint; CV_SMOKE runs a tiny CPU configuration.
 
-    CV_DEVICE=neuron opts into TorchNeuron (beta, Trn2/Trn3); CV_COMPILE=1 adds torch.compile.
-    Both apply on top of CV_SMOKE.
+    CV_DEVICE picks the backend (auto | neuron | xla | cpu | cuda); CV_COMPILE=0 runs TorchNeuron
+    eager instead of torch.compile. Both apply on top of CV_SMOKE.
     """
     cfg = {}
     if os.environ.get("CV_SMOKE") or os.environ.get("NER_SMOKE"):
