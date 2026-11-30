@@ -598,7 +598,8 @@ device = torch.device("neuron", local_rank)  # one NeuronCore per process
 
 model = DDP(model_fn().to(device))  # gradients all-reduce during backward()
 opt = torch.optim.AdamW(model.parameters(), lr=3e-5)
-for batch in loader:  # DistributedSampler + drop_last=True: disjoint shards, fixed shapes
+# loader: DistributedSampler + drop_last=True -> disjoint shards, fixed shapes
+for batch in loader:
     batch = {k: v.to(device) for k, v in batch.items()}
     with torch.autocast(device_type="neuron", dtype=torch.bfloat16):
         loss = model(**batch).loss

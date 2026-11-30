@@ -255,7 +255,8 @@ device = torch.device("neuron")
 model = Model().to(device)
 # Optional: model = torch.compile(model, backend="neuron")  # measure first; see §1d
 opt = torch.optim.AdamW(model.parameters(), lr=3e-5)
-loader = torch.utils.data.DataLoader(ds, batch_size=16, drop_last=True)  # fixed shapes (§1a)
+# drop_last=True keeps every batch the same shape (§1a)
+loader = torch.utils.data.DataLoader(ds, batch_size=16, drop_last=True)
 
 for epoch in range(epochs):
     model.train()
@@ -270,7 +271,8 @@ for epoch in range(epochs):
         opt.step()  # the plain optimizer step
         running += out.loss.detach()
     torch.neuron.synchronize()  # the timing fence, if you're timing the epoch (§6)
-    print(f"epoch {epoch}: mean loss {(running / len(loader)).item():.4f}")  # one sync per epoch
+    mean = (running / len(loader)).item()  # one host sync per epoch
+    print(f"epoch {epoch}: mean loss {mean:.4f}")
 ```
 Source: AWS's [build your first model](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/get-started/quickstart-build-first-model.html)
 (TorchNeuron eager + `torch.compile`).
