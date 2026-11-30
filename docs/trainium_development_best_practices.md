@@ -10,29 +10,35 @@
 > chapter is a specific instance of "fit the hardware's grain instead of forcing your habits onto
 > it."
 
-> **Field notes, not folklore.** Everything here was learned building the
-> [biomedical NER example](../examples/use_cases/biomedical_ner.py) on a real `trn1.2xlarge`. Where
-> we say "we saw X," it literally happened during validation — including the mistakes. Official AWS
-> Neuron / PyTorch-XLA docs are linked throughout.
+> **Field notes, not folklore.** Most of this was learned building the
+> [biomedical NER example](../examples/use_cases/biomedical_ner.py) on a real `trn1.2xlarge` under
+> PyTorch/XLA, then rechecked on a `trn2.3xlarge` under TorchNeuron. Where we say "we saw X," it
+> literally happened during validation — including the mistakes — and we say which backend it was
+> on. Official AWS Neuron, PyTorch-XLA and PyTorch docs are linked throughout.
 
-This tutorial runs PyTorch on Trainium through **PyTorch/XLA** (`torch-neuronx` 2.9): your Python code *traces* a graph,
-which the Neuron compiler (`neuronx-cc`) compiles **ahead of time** into a hardware binary, which
-then executes. It is **bf16-native** (the compiler casts matmuls to bf16 by default) and wants
-**static shapes**. This is fundamentally different from eager CUDA, and almost every Trainium
-surprise traces back to ignoring one of those three properties (AOT, bf16, static).
+This tutorial's default PyTorch path is **TorchNeuron** (`torch-neuronx` 2.13 / 2.14, Trn2/Trn3; an
+AWS public beta as of Neuron SDK 2.33): Trainium is an ordinary `"neuron"` device, ops run eagerly,
+and `torch.compile(backend="neuron")` is optional. **PyTorch/XLA** (`torch-neuronx` 2.9) is optional:
+it's the only path on Trn1, and some libraries still need it (see the
+[CUDA→Neuron chapter](main_tutorial_doc.md#cuda-migration)). Either way, the Neuron compiler
+(`neuronx-cc`) compiles your work **ahead of time** into a hardware binary before it executes: per op
+and per shape in TorchNeuron's eager mode, per graph under `torch.compile` or XLA. The hardware is
+**bf16-native** and wants **static shapes**. This is fundamentally different from eager CUDA, and
+almost every Trainium surprise traces back to ignoring one of those three properties (AOT, bf16,
+static). Rules that only apply to XLA sit under **"Optional: PyTorch/XLA"** labels.
 
 ## A cautionary tale: the day we tried to outsmart the hardware
 
-Our first NER exemplar was a stock Hugging Face `bert-base-cased` training loop — the exact code
-you'd run on a GPU. On Trainium it produced **`nan` loss from step 0**, before a single weight
-update. The instinct is to "fix" it with training tricks (lower LR, warmup, gradient clipping). We
-tried. **None of it worked**, because none of it addressed the cause.
+This happened on PyTorch/XLA on a `trn1.2xlarge`. Our first NER exemplar was a stock Hugging Face
+`bert-base-cased` training loop — the exact code you'd run on a GPU. On Trainium it produced **`nan`
+loss from step 0**, before a single weight update. The instinct is to "fix" it with training tricks
+(lower LR, warmup, gradient clipping). We tried. **None of it worked**, because none of it addressed
+the cause.
 
 What the hardware was telling us:
 - The **same model and data on CPU in fp32 gave a clean loss of 1.21.** So the model wasn't wrong.
-- On Trainium the failure was in the **forward pass, in bf16** — the canonical "ported GPU model
-  meets bf16" trap: BERT adds a large-negative attention-mask term before softmax, which **overflows
-  to `nan` in bf16's narrow range**.
+- On Trainium the failure was in the **forward pass, in bf16**, in Hugging Face's default **SDPA**
+  attention — the canonical "ported GPU model meets bf16" trap (§4 has what we measured).
 - The tempting "fix" — `NEURON_CC_FLAGS=--auto-cast=none` to force fp32 — is *defeating the entire
   point of the chip.* It's the smartest-guy-in-the-room move, and it's wrong: you bought a
   bf16-native accelerator and then turned bf16 off.
@@ -42,37 +48,39 @@ static-shaped by design** — the form the hardware wants — instead of porting
 patching symptoms. (The example carries both paths: the degenerate "fight the hardware" version,
 clearly labeled, and the native version, so you can see the contrast.)
 
+That particular `nan` doesn't reproduce on TorchNeuron, but the lesson carries over: diagnose
+against a CPU/fp32 reference, and decide precision by measurement, not by reflex (§4).
+
 This is the whole chapter in one story. The rest is the specifics.
 
 ---
 
 ## 1. The #1 issue: compilation, and why iteration feels slow
 
-**First, the execution model.** PyTorch/XLA does **not** run your ops the moment you write them.
-It *records* them lazily into a graph, and nothing actually executes until something forces it —
-that something is `xm.mark_step()` (or reading a tensor's value). `mark_step()` means "compile and
-run everything I've recorded since the last one." This is why the terms below (`mark_step`,
-"the graph") keep appearing: you're really programming a graph that gets compiled, not eager ops.
+**First, the execution model.** On TorchNeuron, ops run **eagerly**, as you call them, like PyTorch
+on a GPU. There's no lazy graph and no `mark_step`. Graphs only exist where you wrap code in
+`torch.compile(backend="neuron")`. But eager isn't free: measured on a `trn2.3xlarge` (TorchNeuron
+2.14.3, Neuron 2.33) with `python -m validation.torchneuron_facts`, eager mode **compiles per op and
+per shape**. The first call of a matmul took 55 s, the repeat 0.0008 s, and the same op at a new shape
+1.3 s. Under `torch.compile`, a "new graph per new shape" is a **recompile**
+(`TORCH_LOGS=recompiles`), and a data-dependent op splits the graph with a **graph break**
+(`TORCH_LOGS=graph_breaks`, `torch._dynamo.explain`).
 
-> **TorchNeuron (beta) note.** This chapter describes PyTorch/XLA, the lead path. The opt-in
-> TorchNeuron backend (`device="neuron"`, Trn2/Trn3) has no lazy graph and no `mark_step`: ops run
-> eagerly, and graphs only exist where you wrap code in `torch.compile(backend="neuron")`. In
-> `torch.compile` terms, a "new graph per new shape" is a **recompile** (`TORCH_LOGS=recompiles`),
-> and a data-dependent op splits the graph with a **graph break** (`TORCH_LOGS=graph_breaks`,
-> `torch._dynamo.explain`). The shape-stability advice below still applies to any compiled region.
-> Measured on a `trn2.3xlarge` (TorchNeuron 2.14.3, Neuron 2.33) with `python -m validation.torchneuron_facts`:
-> eager mode **compiles per op and per shape**. The first call of a matmul took 55 s, the repeat
-> 0.0008 s, and the same op at a new shape 1.3 s. `NEURON_COMPILE_CACHE_URL` had **no effect**: no
-> files were written. The bf16 SDPA `nan` (§4) **does not reproduce**: SDPA and plain attention both
-> stay finite under `torch.autocast(device_type="neuron", dtype=torch.bfloat16)`.
+> **Optional: PyTorch/XLA (Trn1, and libraries that need it).** PyTorch/XLA does **not** run your ops
+> the moment you write them. It *records* them lazily into a graph, and nothing actually executes
+> until something forces it — that something is `xm.mark_step()` (or reading a tensor's value).
+> `mark_step()` means "compile and run everything I've recorded since the last one." This is why the
+> XLA terms below (`mark_step`, "the graph") keep appearing: on XLA you're really programming a graph
+> that gets compiled, not eager ops.
 
-A new graph is compiled **every time the compiler sees a shape (or computation) it hasn't seen
-before.** Compilation is expensive — seconds to *minutes* per graph for big models. If your program
-keeps presenting new shapes, you recompile constantly and never make progress.
+Something is compiled **every time the compiler sees a shape (or computation) it hasn't seen
+before**: a new op/shape pair in eager mode, a new graph under `torch.compile` or XLA. Compilation is
+expensive — seconds to *minutes* per graph for big models. If your program keeps presenting new
+shapes, you recompile constantly and never make progress.
 
 ### The degenerate path (we triggered this for real)
 
-Our first NER training run on `trn1.2xlarge` looked reasonable but behaved terribly:
+Our first NER training run on `trn1.2xlarge` (PyTorch/XLA) looked reasonable but behaved terribly:
 
 - **7+ separate compilations in a single short run**, because the last batch of each epoch had a
   different batch size (5433 samples ÷ 16 ≠ integer → a ragged final batch → a *new shape* → a new
@@ -82,26 +90,36 @@ Our first NER training run on `trn1.2xlarge` looked reasonable but behaved terri
 - Net result: ~30+ minutes mostly spent compiling, plus `avg_loss=nan` (see §4).
 
 That run is preserved as a teaching artifact. You can reproduce it with `shape_mode="ragged"` in the
-example and watch the recompiles pile up.
+example and watch the recompiles pile up. A ragged batch is a new shape on any backend, so the same
+mistake costs compiles on TorchNeuron too.
 
 ### The fixes (in priority order)
 
-**a) Make shapes static.** This is the single highest-leverage fix.
+**a) Make shapes static.** This is the single highest-leverage fix, on both backends.
 - Pad sequences to a fixed `max_length` (we pad to 128).
 - Use `drop_last=True` in your `DataLoader` so the final short batch never creates a new shape.
 - For genuinely variable-length data, **bucket** into a small set of fixed lengths, or pad to a
   fixed max — trading a little memory for *vastly* fewer compiles.
-- Avoid data-dependent control flow (`if tensor.sum() > k:`); it changes the graph.
+- Avoid data-dependent control flow (`if tensor.sum() > k:`); it changes the graph (on XLA) or
+  breaks it (under `torch.compile`).
   Source: [PyTorch/XLA — source of recompilation](https://docs.pytorch.org/xla/master/notes/source_of_recompilation.html).
 
-**b) Persist the compile cache** so you only pay compilation *once*, ever:
-```bash
-export NEURON_COMPILE_CACHE_URL=/home/ubuntu/neuron_cache   # local dir (survives only on THIS box)
-```
-A warm cache turned our repeated runs from minutes-of-compiling into seconds.
+**b) Persist the compile cache** so you only pay compilation *once*, ever.
 
+On **TorchNeuron**, the measured answer is that `NEURON_COMPILE_CACHE_URL` had **no effect**: no
+files were written. So the S3 recipe below doesn't carry TorchNeuron compiles to a fresh instance;
+budget a cold compile on each new box. Warm re-runs do get faster: the NER exemplar under
+`torch.compile` trained for 49 min on a cold cache against ~13 min warm. Where TorchNeuron keeps
+those artifacts isn't something this tutorial has measured.
+
+> **Optional: PyTorch/XLA — persist the cache, and in the cloud point it at S3.**
+> ```bash
+> export NEURON_COMPILE_CACHE_URL=/home/ubuntu/neuron_cache   # local dir (survives only on THIS box)
+> ```
+> A warm cache turned our repeated runs from minutes-of-compiling into seconds.
+>
 > **In the cloud, point the cache at S3 — not local disk.** This is the single biggest iteration-speed
-> win for cloud Trainium, and it's easy to miss. Every time you provision a fresh `trn1`/`trn2`
+> win for cloud Trainium on XLA, and it's easy to miss. Every time you provision a fresh `trn1`/`trn2`
 > instance you get an *empty* local cache, so a local `NEURON_COMPILE_CACHE_URL` recompiles from
 > scratch on every new box — exactly the tax you're trying to avoid. An **S3** cache URL persists
 > across instance churn and is shared by every node:
@@ -120,15 +138,22 @@ A warm cache turned our repeated runs from minutes-of-compiling into seconds.
 > Caveat: changing *any* of {graph shape, compiler version, `NEURON_CC_FLAGS`} produces a new key and a
 > fresh compile — that's correct (the old artifact wouldn't be valid), just budget for it after an SDK
 > upgrade. Give the bucket lifecycle rules / the instance role `s3:GetObject`+`PutObject` on the prefix.
+> One more, from Trn2: for a multi-process `torchrun` job, an S3 cache hung a TP=4 optimum-neuron run
+> for 52 min on a compile lock while the local cache worked; see the
+> [distributed README](../examples/distributed/README.md).
 
-**c) Pre-compile instead of compiling lazily during training:**
-```bash
-neuron_parallel_compile python train.py   # trace + compile ALL graphs up front, in parallel
-python train.py                           # real run hits a warm cache
-```
-`neuron_parallel_compile` runs your script with execution stubbed, collects every graph, and
-compiles them in parallel — so epoch 1 isn't where you discover a 20-minute compile.
+**c) Pre-compile instead of compiling lazily during training** (PyTorch/XLA only:
+`neuron_parallel_compile` collects XLA graphs, and this tutorial hasn't tested a TorchNeuron
+equivalent):
 
+> **Optional: PyTorch/XLA — `neuron_parallel_compile`.**
+> ```bash
+> neuron_parallel_compile python train.py   # trace + compile ALL graphs up front, in parallel
+> python train.py                           # real run hits a warm cache
+> ```
+> `neuron_parallel_compile` runs your script with execution stubbed, collects every graph, and
+> compiles them in parallel — so epoch 1 isn't where you discover a 20-minute compile.
+>
 > **Compilation is a CPU job — it does NOT need a NeuronCore.** `neuronx-cc` lowers HLO → NEFF
 > entirely on the host CPU; the accelerator sits idle during compile. Two consequences worth
 > internalizing:
@@ -142,20 +167,30 @@ compiles them in parallel — so epoch 1 isn't where you discover a 20-minute co
 >   training, not compiling. If a model is so compile-heavy that even this is painful, that's a signal
 >   to reshape it toward the form the array wants (see §1's "build in the form the hardware wants").
 
-**Expect a slow first step (or first few), then a cliff.** Because compilation happens lazily the
-first time each graph shape is seen, the opening steps are dominated by the *compiler*, not compute.
-Measured on a cold trn1.32xlarge (Qwen3-8B LoRA, 32 cores):
+**d) On TorchNeuron, choose eager or `torch.compile` by measurement.** Compiling isn't automatically
+faster. On NER, `torch.compile` ran at 31 samples/s against 199.5 for eager at warm steady state; on
+the cv utilization spike, compiling raised the ViT/CNN ratio from 0.80 to 2.33, so that example
+compiles by default. Measure your own model both ways.
 
-| Step | Per-step time | |
-|---|---:|---|
-| 1 | ~119 s | compiling |
-| 2–3 | ~200 s | compiling new shapes |
-| **4+** | **~5 s** | **warm — steady state** |
+**Expect a slow first step (or first few), then a cliff.** Because compilation happens the first time
+each shape is seen, the opening steps are dominated by the *compiler*, not compute. On NER, XLA's
+first cold run spent most of its 889 s of training compiling, while eager TorchNeuron started
+training almost immediately (196 s of training); at warm steady state the order flipped (XLA 228.5 vs
+eager 199.5 samples/s). When you benchmark, **always discard the compile-bound warmup steps** and
+measure steady state.
 
-That's a **~20-40× drop** once graphs are cached. So don't read a crawling first step as "Trainium is
-slow" — it's the one-time compile, and with a **persistent (S3) cache** a *re-run* skips it entirely
-(the same job, cache warm, hit ~5 s/step almost immediately with no multi-minute compiles). When you
-benchmark, **always discard the compile-bound warmup steps** and measure steady state.
+> **Optional: PyTorch/XLA — the first-step cliff, measured.** On a cold trn1.32xlarge (Qwen3-8B LoRA,
+> 32 cores):
+>
+> | Step | Per-step time | |
+> |---|---:|---|
+> | 1 | ~119 s | compiling |
+> | 2–3 | ~200 s | compiling new shapes |
+> | **4+** | **~5 s** | **warm — steady state** |
+>
+> That's a **~20-40× drop** once graphs are cached. So don't read a crawling first step as "Trainium
+> is slow" — it's the one-time compile, and with a **persistent (S3) cache** a *re-run* skips it
+> entirely (the same job, cache warm, hit ~5 s/step almost immediately with no multi-minute compiles).
 
 ### Clever ways to keep compiles small and fast
 
@@ -164,24 +199,28 @@ This is the heart of "big unrolls vs. small pieces":
 - **Don't unroll loops into the graph.** A Python `for t in range(seq_len): step(t)` that builds one
   giant graph compiles slowly and can blow up compiler memory. Prefer a single batched/vectorized op,
   or a bounded loop with a *fixed* trip count so the graph is small and reused.
-- **Cut the graph at natural seams with `xm.mark_step()`.** Each `mark_step()` ends the current
-  graph and executes it. One `mark_step` per training step gives the compiler many *small, identical*
-  graphs (compile once, reuse) instead of one enormous one. Too few mark_steps → giant graphs, slow
-  compiles, high memory; too many → execution overhead. One per step is the default sweet spot.
 - **Keep train vs. eval shapes consistent.** Different batch sizes for training and eval are two
   graph families. We use `drop_last` on both so each compiles once.
 - **Gradient accumulation** lets you keep a small fixed micro-batch shape (cheap to compile) while
   reaching a large effective batch — instead of one huge batch that compiles slowly.
-- **Warm up tiny.** When iterating on code, run 1 epoch on a few hundred samples with a *persistent
-  cache*; the shapes match the full run, so the full run reuses those compiles.
+- **Warm up tiny.** When iterating on code, run 1 epoch on a few hundred samples with the same
+  shapes as the full run, so the full run can reuse those compiles. (On XLA, use a *persistent
+  cache* so they also survive a new instance.)
+
+> **Optional: PyTorch/XLA — cut the graph at natural seams with `xm.mark_step()`.** Each
+> `mark_step()` ends the current graph and executes it. One `mark_step` per training step gives the
+> compiler many *small, identical* graphs (compile once, reuse) instead of one enormous one. Too few
+> mark_steps → giant graphs, slow compiles, high memory; too many → execution overhead. One per step
+> is the default sweet spot.
 
 ---
 
 ## 2. Never sync the device every step
 
 Calling `.item()`, `.cpu()`, `print(loss)`, or `loss.cpu().numpy()` **inside** the training loop
-forces the device to finish and hand a value back to Python — destroying the overlap between tracing
-the next step and executing the current one.
+forces the device to finish its queued work and hand a value back to Python — destroying the overlap
+between the host preparing the next step and the device executing the current one. This holds on both
+backends: TorchNeuron queues work asynchronously too (that's why timing needs a sync; §6).
 
 **Anti-pattern (what we did first):**
 ```python
@@ -198,12 +237,45 @@ for batch in loader:
     running += loss.detach()  # ✅ stays on device
 avg = (running / n).item()  # ✅ one sync per epoch
 ```
-For periodic logging without a hard sync, use
-[`xm.add_step_closure`](https://docs.pytorch.org/xla/master/learn/pytorch-on-xla-devices.html).
+
+> **Optional: PyTorch/XLA.** For periodic logging without a hard sync, use
+> [`xm.add_step_closure`](https://docs.pytorch.org/xla/master/learn/pytorch-on-xla-devices.html).
 
 ---
 
 ## 3. The recommended single-device training skeleton
+
+On TorchNeuron (the default path), this is ordinary PyTorch with a `"neuron"` device. It mirrors the
+TorchNeuron path of the [NER example](../examples/use_cases/biomedical_ner.py):
+
+```python
+import torch  # autoloads TorchNeuron on Trn2/Trn3
+
+device = torch.device("neuron")
+model = Model().to(device)
+# Optional: model = torch.compile(model, backend="neuron")  # measure first; see §1d
+opt = torch.optim.AdamW(model.parameters(), lr=3e-5)
+loader = torch.utils.data.DataLoader(ds, batch_size=16, drop_last=True)  # fixed shapes (§1a)
+
+for epoch in range(epochs):
+    model.train()
+    running = torch.zeros((), device=device)  # on-device accumulator (§2)
+    for batch in loader:
+        batch = {k: v.to(device) for k, v in batch.items()}
+        opt.zero_grad()
+        with torch.autocast(device_type="neuron", dtype=torch.bfloat16):  # bf16; see §4
+            out = model(**batch)
+        out.loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # see §4
+        opt.step()  # the plain optimizer step
+        running += out.loss.detach()
+    torch.neuron.synchronize()  # the timing fence, if you're timing the epoch (§6)
+    print(f"epoch {epoch}: mean loss {(running / len(loader)).item():.4f}")  # one sync per epoch
+```
+Source: AWS's [build your first model](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/get-started/quickstart-build-first-model.html)
+(TorchNeuron eager + `torch.compile`).
+
+### Optional: the PyTorch/XLA skeleton (Trn1, and libraries that need it)
 
 ```python
 import torch
@@ -235,16 +307,31 @@ Source: [PyTorch on XLA devices](https://docs.pytorch.org/xla/master/learn/pytor
 
 ## 4. BF16 is the target, not a hazard — design for it
 
-`neuronx-cc` casts matmuls to **BF16** by default because that's what the hardware is fast at. BF16
-has the same exponent range as fp32 but far fewer mantissa bits. The mistake is treating bf16 as a
-problem to be worked around; the right move is to **build models that are numerically happy in
-bf16.**
+BF16 is what the hardware is fast at. How you get it depends on the path: on **TorchNeuron** you opt
+in with `torch.autocast(device_type="neuron", dtype=torch.bfloat16)`; on **PyTorch/XLA**, `neuronx-cc`
+casts matmuls to BF16 by default. BF16 has the same exponent range as fp32 but far fewer mantissa
+bits. The mistake is treating bf16 as a problem to be worked around; the right move is to **build
+models that are numerically happy in bf16.**
 
 **Important reassurance:** the matmul *inputs* are bf16, but the systolic array **accumulates the
 running sum in FP32** (in a dedicated FP32 register bank). So you keep fp32-range dynamics on the
 accumulation — the precision risk is in *representing* individual values, not in summing them.
 That's why bf16 on Trainium is far less lossy than "everything is 16-bit" would suggest, and why
-the fix below is never "turn bf16 off."
+the fix below is never "turn bf16 off" by reflex.
+
+### On TorchNeuron: check accuracy with autocast on and off
+
+- **The XLA SDPA `nan` below doesn't reproduce.** Measured on a `trn2.3xlarge` (TorchNeuron 2.14.3,
+  Neuron 2.33): SDPA and plain attention both stay finite under
+  `torch.autocast(device_type="neuron", dtype=torch.bfloat16)`. The examples still default to
+  `attn_implementation="eager"`, which is right on both backends.
+- **bf16 can still cost accuracy without any `nan`.** On the antibody example, bf16 autocast gave a
+  5-seed Spearman of **0.354 ± 0.023**, against **0.430 ± 0.091** in fp32, so
+  `antibody_affinity_slm` runs fp32 on TorchNeuron. The other examples keep bf16. That's a measured
+  accuracy trade on one small model, decided by comparing both, not a flag reached for to hide a
+  symptom.
+
+### Optional: PyTorch/XLA — the bf16 SDPA `nan` lesson
 
 **What actually bites you (and what doesn't):**
 - ❌ **Wrong diagnosis (ours, at first):** "loss is `nan`, so training is diverging — add LR warmup
@@ -263,9 +350,9 @@ the fix below is never "turn bf16 off."
   **Don't reach for `--auto-cast=none`.** Forcing fp32 "fixes" the symptom by switching off the
   accelerator's whole reason for existing.
 
-**Still good practice once the model is bf16-sane:** LR warmup and gradient clipping help *training
-stability* generally, and **stochastic rounding** improves bf16 accuracy. They're just not a cure
-for a forward-pass overflow — fix the model's form first.
+**Still good practice once the model is bf16-sane (both paths):** LR warmup and gradient clipping
+help *training stability* generally, and **stochastic rounding** improves bf16 accuracy. They're just
+not a cure for a forward-pass overflow — fix the model's form first.
 
 See the [Neuron compiler data-types guidance](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/compiler/index.html).
 
@@ -273,39 +360,55 @@ See the [Neuron compiler data-types guidance](https://awsdocs-neuron.readthedocs
 
 ## 5. Pitfalls checklist
 
-| Pitfall | What we observed / it causes | Fix |
-|--------|------------------------------|-----|
-| Ragged final batch | 7+ recompiles in one run | `drop_last=True`, fixed `max_length` |
-| `.item()`/print every step | host sync, stalled device | accumulate on device; fetch per epoch |
-| Ported GPU model `nan` in bf16 | forward-pass overflow (big additive mask) | use a bf16-native model/attention — **not** `--auto-cast=none` |
-| "Fix" bf16 by forcing fp32 | throws away the accelerator's speed | redesign the model for bf16; keep auto-cast on |
-| Cold compile cache | minutes of compiling every run | `NEURON_COMPILE_CACHE_URL` (+ S3 to share) |
-| Lazy first-epoch compile | epoch 1 mysteriously takes forever | `neuron_parallel_compile` up front |
-| Giant unrolled graph | slow compile, high memory | smaller graphs via `mark_step`; vectorize; grad-accum |
-| Plain DataLoader | no data/compute overlap | `pl.MpDeviceLoader` |
-| Timing without sync | you measure tracing, not compute | warm-up run + `xm.wait_device_ops()` before timing |
+| Pitfall | What we observed / it causes | Fix | Path |
+|--------|------------------------------|-----|------|
+| Ragged final batch | 7+ recompiles in one run | `drop_last=True`, fixed `max_length` | both |
+| `.item()`/print every step | host sync, stalled device | accumulate on device; fetch per epoch | both |
+| Timing without sync | you measure queueing (a 4096 matmul "took" 0.1 ms, not ~4 ms) | warm-up run + `torch.neuron.synchronize()` before stopping the clock | TorchNeuron |
+| Assuming `torch.compile` is faster | NER: 31 samples/s compiled vs 199.5 eager | measure both; compile where it wins (cv spike: 0.80 → 2.33) | TorchNeuron |
+| Assuming bf16 autocast is free | antibody Spearman 0.354 bf16 vs 0.430 fp32 | compare against fp32; keep bf16 unless fp32 measurably wins | TorchNeuron |
+| Expecting `NEURON_COMPILE_CACHE_URL` to help | no files written | budget a cold compile per new instance | TorchNeuron |
+| Op with no device lowering | an error (no silent CPU fallback) | rewrite to a lowered op ([tools §8](neuron_tools_and_debugging.md)) | TorchNeuron |
+| Ported GPU model `nan` in bf16 | `nan` at step 0 in HF's default SDPA attention | `attn_implementation="eager"` — **not** `--auto-cast=none` | XLA |
+| "Fix" bf16 by forcing fp32 | throws away the accelerator's speed | redesign the model for bf16; keep auto-cast on | XLA |
+| Cold compile cache | minutes of compiling every run | `NEURON_COMPILE_CACHE_URL` (+ S3 to share) | XLA |
+| Lazy first-epoch compile | epoch 1 mysteriously takes forever | `neuron_parallel_compile` up front | XLA |
+| Giant unrolled graph | slow compile, high memory | vectorize; grad-accum; smaller graphs via `mark_step` on XLA | both |
+| Plain DataLoader | no data/compute overlap | `pl.MpDeviceLoader` | XLA |
+| Timing without sync | you measure tracing, not compute | warm-up run + `xm.wait_device_ops()` before timing | XLA |
 
 ---
 
 ## 6. How to debug compilation
 
+On **TorchNeuron**, recompiles are tracked the stock `torch.compile` way:
 ```bash
-export NEURON_RT_LOG_LEVEL=INFO        # see runtime / compile activity
-grep -c "Compilation Successfully Completed" run.log   # count how many graphs you compiled
+TORCH_LOGS=recompiles python train.py      # log every recompile and the guard that triggered it
+TORCH_LOGS=graph_breaks python train.py    # log where Dynamo split the graph
 ```
-If that count is more than "a handful," you have a shape-stability problem — go back to §1.
+In code, `torch._dynamo.utils.counters["stats"]["unique_graphs"]` counts compiled graphs. If that
+count keeps climbing in a fixed-shape loop, you have a shape-stability problem — go back to §1. The
+XLA log line `Compilation Successfully Completed` **never appears** under TorchNeuron, so the `grep`
+count below doesn't apply there.
+
+Timing works differently too. `torch.neuron.synchronize()` (or `torch.accelerator.synchronize()`)
+blocks until queued work finishes; without one, a 4096 matmul "took" 0.1 ms instead of about 4 ms.
+(Measured on a `trn2.3xlarge` (TorchNeuron 2.14.3, Neuron 2.33) with
+`python -m validation.torchneuron_facts`.)
 
 You can see the same lesson on a laptop. `python examples/debugging/diagnose_common_failures.py
 --only recompile` runs `torch.compile(backend="eager")` on CPU and counts graphs: fixed shapes give 1,
 ragged shapes with `dynamic=False` give 4 (by default Dynamo switches to dynamic shapes after the
 2nd shape, giving 2). These are torch.compile counts, not Neuron compiles.
 
-> **TorchNeuron (beta) note.** Timing works differently too. Under XLA you call
-> `xm.wait_device_ops()` before stopping the clock. On TorchNeuron, `torch.neuron.synchronize()` (or
-> `torch.accelerator.synchronize()`) blocks until queued work finishes; without one, a 4096 matmul
-> "took" 0.1 ms instead of about 4 ms. The `Compilation Successfully Completed` line **never appears**
-> under TorchNeuron, so the `grep` count above doesn't apply there. Use `TORCH_LOGS=recompiles`
-> instead. (Measured on a `trn2.3xlarge` (TorchNeuron 2.14.3, Neuron 2.33) with `python -m validation.torchneuron_facts`.)
+### Optional: PyTorch/XLA — count compiles in the log
+
+```bash
+export NEURON_RT_LOG_LEVEL=INFO        # see runtime / compile activity
+grep -c "Compilation Successfully Completed" run.log   # count how many graphs you compiled
+```
+If that count is more than "a handful," you have a shape-stability problem — go back to §1. Under XLA,
+call `xm.wait_device_ops()` before stopping the clock.
 
 For CPU-side kernel development without burning Trainium time, use NKI's simulation mode (see the
 [Simulator chapter](main_tutorial_doc.md#simulator)).

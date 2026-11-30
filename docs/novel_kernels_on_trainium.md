@@ -14,7 +14,12 @@ not just FLOPs.
 > **Sourcing.** Every architectural number below is quoted from the public
 > [NKI Trainium/Inferentia2 Architecture Guide](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/guides/architecture/trainium_inferentia2_arch.html).
 > Where AWS hasn't published a figure, this chapter says **"(not published)"** rather than guess.
-> This is NeuronCore-v2 (Trn1/Inf2); v3 (Trn2) differs and has its own guide.
+> These are **NeuronCore-v2 (Trn1/Inf2)** figures. The tutorial's default instance is now Trn2, whose
+> **NeuronCore-v3** differs: see AWS's
+> [Trainium2 Architecture Guide for NKI](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/guides/architecture/trainium2_arch.html)
+> and the [NeuronCore-v3 architecture](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/arch/neuron-hardware/neuron-core-v3.html)
+> page for its numbers. This chapter hasn't re-quoted them, so check v3 figures there before sizing a
+> Trn2 kernel. The NKI programming model in this chapter (tiles, partitions, SBUF/PSUM) is the same.
 
 ---
 
@@ -57,8 +62,8 @@ library ops **sheds mantissa bits**.
 So a custom fused kernel can return a **more numerically accurate** answer than the same math
 expressed as a chain of stock BF16 ops — not because the hardware is magic, but because **you
 control where precision is kept and where data crosses HBM.** That's hard to replicate by gluing
-together cuBLAS/cuDNN or XLA library calls, where the op boundaries (and their precision drops) are
-fixed for you.
+together cuBLAS/cuDNN or framework library calls (TorchNeuron or XLA), where the op boundaries
+(and their precision drops) are fixed for you.
 
 **This is the novel-kernel thesis for a researcher:** pick a computation that is *numerically
 fragile when composed from BF16 library ops*, and fuse it so the sensitive accumulation stays in
@@ -151,7 +156,9 @@ publishable research direction, not just an optimization.
 
 - All architecture numbers are quoted from the public NKI Trainium/Inferentia2 architecture guide.
 - SBUF/engine **bandwidths are not published**; this chapter doesn't state them.
-- This is **NeuronCore-v2 (Trn1/Inf2)**. Trn2 (v3) has its own guide with different numbers.
+- This is **NeuronCore-v2 (Trn1/Inf2)**. Trn2, the tutorial's default instance, uses NeuronCore-v3,
+  which has its own guide ([Trainium2 Architecture Guide for NKI](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/guides/architecture/trainium2_arch.html))
+  with different numbers; this chapter doesn't quote them.
 - The "better result via FP32-resident fusion" thesis follows from the published FP32-accumulation
   fact; the *magnitude* of any accuracy win is workload-specific — **measure it, don't assume it**.
 
