@@ -287,7 +287,7 @@ class EphemeralMLInstance:
 
         return f"""#!/bin/bash
 # Auto-termination timer: shut down (= terminate) after {self.max_hours} hours
-shutdown -h +{self.max_hours * 60}
+shutdown -h +{int(self.max_hours * 60)}
 
 # Log experiment details
 echo "Experiment: "{name} > /home/ubuntu/experiment.log

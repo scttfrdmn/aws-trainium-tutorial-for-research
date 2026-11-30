@@ -24,9 +24,16 @@ def test_full_cost_tracking_workflow(mock_aws_credentials):
         mock_budgets = MagicMock()
         mock_ce = MagicMock()
         mock_ec2 = MagicMock()
+        mock_ssm = MagicMock()  # the Neuron DLAMI id is resolved from SSM
+        mock_ssm.get_parameter.return_value = {"Parameter": {"Value": "ami-0test"}}
 
         # Configure different clients
-        clients = {"budgets": mock_budgets, "ce": mock_ce, "ec2": mock_ec2}
+        clients = {
+            "budgets": mock_budgets,
+            "ce": mock_ce,
+            "ec2": mock_ec2,
+            "ssm": mock_ssm,
+        }
 
         def client_side_effect(service_name, **kwargs):
             return clients.get(service_name, MagicMock())
