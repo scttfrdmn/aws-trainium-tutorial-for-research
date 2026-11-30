@@ -10,6 +10,28 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Changed (helper scripts default to Trn2 + TorchNeuron, #121)
+- **`scripts/ephemeral_instance.py` launches a real Neuron DLAMI.** It looks up the AMI in SSM
+  instead of returning a placeholder: the multi-framework DLAMI (TorchNeuron venv) for trn2/trn3,
+  the PyTorch 2.9 DLAMI (XLA venv) for trn1/inf2. `--image-id` overrides it.
+- **It defaults to `trn2.3xlarge` and can launch into a Capacity Block.**
+  - `--capacity-reservation-id` sets `MarketType=capacity-block`, places the instance in the
+    block's AZ and warns about the ~30-minute early reclaim. `--spot` with a reservation is rejected.
+  - A trn2/trn3 capacity error prints Capacity Block guidance. New flags: `--region`,
+    `--on-demand`, `--neuron-stack {auto,torchneuron,xla}`.
+- **User-data activates the DLAMI's venv** instead of an unpinned `pip install torch-neuronx`.
+- **Fixed: auto-termination.**
+  - The `at`-based timer fired after twice `--max-hours` and needed `at` installed. It's now
+    `shutdown -h +<minutes>`, armed first.
+  - Every launch sets `InstanceInitiatedShutdownBehavior=terminate`, so on-demand and Capacity
+    Block instances terminate instead of stopping.
+- **`scripts/aws_environment_checker.py`:**
+  - reports TorchNeuron availability next to `torch_xla`, informational only;
+  - recommends trn2.3xlarge first, with trn1.2xlarge as the cheaper XLA option;
+  - lists trn2.3xlarge in its catalog. Unknown prices show as "n/a" rather than guesses.
+- **`make install-neuron` installs TorchNeuron** (`torch-neuronx==2.14.*`, `nki`). The new
+  `make install-neuron-xla` keeps the PyTorch 2.9 / XLA install.
+
 ### Changed (structure-prediction owner decisions, #55)
 - **The accuracy gate passes at ≥ 17 of 19.** T1047s1 has no public ground truth, so it is
   timing-only: it stays in every timing and cost table and is marked "no ground truth, timing

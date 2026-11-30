@@ -4,13 +4,16 @@ transformers>=4.40.0
 datasets>=2.14.0
 accelerate>=0.30.0
 
-# Neuron SDK — install from the AWS Neuron pip index, NOT from PyPI.
-# torch / torch-xla are pulled in (and pinned) by torch-neuronx, so we deliberately do NOT pin
-# torch here — let the Neuron wheel resolve a matched version. See VERSION_MATRIX.md.
-#   pip install torch-neuronx neuronx-cc \
-#       --extra-index-url https://pip.repos.neuron.amazonaws.com
-# As of Neuron SDK 2.30.0 this is the PyTorch 2.9 / XLA path. PyTorch 2.10+ will use the native
-# TorchNeuron backend (private preview).
+# Neuron SDK 2.33 — install from the AWS Neuron pip index, NOT from PyPI (or `make install-neuron`).
+# torch is pulled in (and pinned) by torch-neuronx, so we deliberately do NOT pin torch here — let
+# the Neuron wheel resolve a matched version. On a Neuron DLAMI, use its bundled venv instead.
+# See VERSION_MATRIX.md.
+#   Default, TorchNeuron (native `neuron` device; public beta, Trn2/Trn3 only):
+#     pip install "torch-neuronx==2.14.*" "neuronx-cc==2.*" nki \
+#         --extra-index-url https://pip.repos.neuron.amazonaws.com \
+#         --extra-index-url https://download.pytorch.org/whl/cpu
+#   Optional, PyTorch/XLA (torch-neuronx 2.9; the only path on Trn1/Inf2), same indexes:
+#     pip install "torch-neuronx==2.9.*" "neuronx-cc==2.*" ...
 
 # Data processing and analysis
 pandas>=1.5.0

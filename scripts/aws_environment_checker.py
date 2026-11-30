@@ -26,7 +26,7 @@ Usage:
     python aws_environment_checker.py --create-dev-env
 
     # Check specific region and instance types
-    python aws_environment_checker.py --region us-west-2 --instances trn1.2xlarge,inf2.xlarge
+    python aws_environment_checker.py --region ap-southeast-4 --instances trn2.3xlarge,trn1.2xlarge
 
 Prerequisites:
     - AWS CLI configured with appropriate credentials
@@ -104,12 +104,31 @@ class AWSEnvironmentChecker:
             print(f"❌ Failed to initialize AWS clients: {e}")
             sys.exit(1)
 
-        # ML instance types and their requirements
-        self.ml_instances = {
+        # ML instance types and their requirements. cost_per_hour is approximate on-demand USD;
+        # None where the repo documents no figure (never guessed). Trn2 specs are from
+        # VERSION_MATRIX.md / docs/quick-start.md; "memory" is host RAM (None = not documented).
+        # TorchNeuron (the default path) runs on Trn2/Trn3 only; Trn1/Inf2 use PyTorch/XLA.
+        self.ml_instances: dict[str, dict[str, Any]] = {
+            "trn2.3xlarge": {
+                "vcpus": 12,
+                "memory": None,
+                "neuron_cores": 4,  # logical NeuronCores at LNC=2 (1 Trainium2 chip)
+                "device_memory_gb": 96,
+                # No on-demand offering in practice; rented as EC2 Capacity Blocks
+                # (a ~14 h block was $32.07 prepaid, docs/quick-start.md "Using Trn2").
+                "cost_per_hour": None,
+            },
+            "trn2.48xlarge": {
+                "vcpus": 192,
+                "memory": None,
+                "neuron_cores": 64,  # 16 Trainium2 chips x 4 logical NeuronCores at LNC=2
+                "device_memory_gb": 1536,
+                "cost_per_hour": 40.00,  # "~$40/hour (est.)", docs/main_tutorial_doc.md
+            },
             "trn1.2xlarge": {
                 "vcpus": 8,
                 "memory": 32,
-                "neuron_cores": 1,
+                "neuron_cores": 2,  # VALIDATED.md: ddp_ner runs 2-core data-parallel on it
                 "cost_per_hour": 1.34,
             },
             "trn1.32xlarge": {
@@ -117,12 +136,6 @@ class AWSEnvironmentChecker:
                 "memory": 512,
                 "neuron_cores": 16,
                 "cost_per_hour": 21.50,
-            },
-            "trn2.48xlarge": {
-                "vcpus": 192,
-                "memory": 768,
-                "neuron_cores": 12,
-                "cost_per_hour": 12.00,
             },
             "inf1.xlarge": {
                 "vcpus": 4,
@@ -164,7 +177,7 @@ class AWSEnvironmentChecker:
                 "vcpus": 192,
                 "memory": 768,
                 "neuron_cores": 12,
-                "cost_per_hour": 36.32,
+                "cost_per_hour": 12.98,  # docs/main_tutorial_doc.md
             },
         }
 
@@ -1014,6 +1027,14 @@ class AWSEnvironmentChecker:
 
             result["details"]["python_packages"] = package_status
 
+            # PyTorch backends (informational; neither affects pass/fail). TorchNeuron is the
+            # default path on Trn2/Trn3; PyTorch/XLA is the only path on Trn1/Inf2.
+            backends = {
+                "torchneuron": self._torchneuron_available(),
+                "torch_xla": package_status.get("torch-xla", False),
+            }
+            result["details"]["pytorch_backends"] = backends
+
             # Check system dependencies (if on EC2)
             system_deps = self._check_system_dependencies()
             result["details"]["system_dependencies"] = system_deps
@@ -1035,15 +1056,43 @@ class AWSEnvironmentChecker:
                 package_status.get(pkg, False)
                 for pkg in ["torch-neuronx", "neuronx-cc"]
             )
-            if missing_neuron:
+            if missing_neuron or not any(backends.values()):
                 self.recommendations.append(
-                    "Install Neuron SDK when deploying to Trainium/Inferentia instances"
+                    "No Neuron PyTorch backend here (expected off-instance). On a Neuron DLAMI, "
+                    "activate the bundled venv: TorchNeuron (default; Trn2/Trn3) "
+                    "/opt/aws_neuronx_venv_torch_neuronx_2_14_0, or PyTorch/XLA (Trn1/Inf2) "
+                    "/opt/aws_neuronx_venv_pytorch_2_9*. Elsewhere: make install-neuron "
+                    "(TorchNeuron) or make install-neuron-xla"
                 )
 
         except Exception as e:
             result["error"] = str(e)
 
         return result
+
+    def _torchneuron_available(self) -> bool:
+        """True if TorchNeuron is usable: ``torch.neuron`` exists and reports a device.
+
+        Runs in a subprocess (like the package checks) so a broken torch install can't take
+        the checker down. TorchNeuron autoloads on ``import torch``; no extra import needed.
+        """
+        import subprocess
+
+        probe = (
+            "import sys, torch; "
+            "n = getattr(torch, 'neuron', None); "
+            "sys.exit(0 if n is not None and n.is_available() else 1)"
+        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", probe],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except Exception:
+            return False
+        return proc.returncode == 0
 
     def _check_system_dependencies(self) -> dict[str, Any]:
         """Check system-level dependencies."""
@@ -1166,10 +1215,8 @@ class AWSEnvironmentChecker:
         # Next steps
         print("\n🚀 Next Steps:")
         if results["all_checks_passed"]:
-            print(
-                "  1. Launch a Trainium instance: aws ec2 run-instances --instance-type trn1.2xlarge"
-            )
-            print("  2. Install Neuron SDK: pip install torch-neuronx")
+            for line in self._launch_next_steps():
+                print(line)
             print("  3. Start training your models!")
         else:
             print("  1. Address the issues listed above")
@@ -1179,6 +1226,22 @@ class AWSEnvironmentChecker:
         print(
             "\n📄 Save this report with: python aws_environment_checker.py > environment_report.txt"
         )
+
+    @staticmethod
+    def _launch_next_steps() -> list[str]:
+        """Steps 1-2 of "next steps": which instance to launch and which venv to use."""
+        return [
+            "  1. Launch a Trainium instance (auto-terminating):",
+            "       trn2.3xlarge, TorchNeuron (default; capacity usually needs an EC2 Capacity",
+            "       Block, then --region <block-region> --capacity-reservation-id cr-...):",
+            "         python scripts/ephemeral_instance.py --name my-experiment",
+            "       trn1.2xlarge, the cheaper PyTorch/XLA option:",
+            "         python scripts/ephemeral_instance.py --name my-experiment "
+            "--instance-type trn1.2xlarge",
+            "  2. Use the DLAMI's bundled venv (ephemeral_instance.py activates it):",
+            "       TorchNeuron: /opt/aws_neuronx_venv_torch_neuronx_2_14_0;"
+            " XLA: /opt/aws_neuronx_venv_pytorch_2_9*",
+        ]
 
     def _print_cost_estimates(self, results: dict[str, Any]) -> None:
         """Print cost estimates for available ML instances."""
@@ -1196,12 +1259,25 @@ class AWSEnvironmentChecker:
             )
             print("  " + "-" * 75)
 
+            def fmt(value: Any, spec: str, prefix: str = "", suffix: str = "") -> str:
+                return "n/a" if value is None else f"{prefix}{value:{spec}}{suffix}"
+
+            unknown_price = False
             for instance_type in sorted(available_types):
                 specs = self.ml_instances[instance_type]
-                daily_cost = specs["cost_per_hour"] * 24
+                hourly = specs["cost_per_hour"]
+                daily = None if hourly is None else hourly * 24
+                unknown_price = unknown_price or hourly is None
                 print(
-                    f"  {instance_type:<15} | {specs['vcpus']:>5} | {specs['memory']:>6}GB | "
-                    f"{specs['neuron_cores']:>11} | ${specs['cost_per_hour']:>8.2f} | ${daily_cost:>8.2f}"
+                    f"  {instance_type:<15} | {fmt(specs['vcpus'], '>5')} | "
+                    f"{fmt(specs['memory'], '>4', suffix='GB'):>6} | "
+                    f"{fmt(specs['neuron_cores'], '>11'):>12} | "
+                    f"{fmt(hourly, '.2f', prefix='$'):>9} | {fmt(daily, '.2f', prefix='$'):>9}"
+                )
+            if unknown_price:
+                print(
+                    "  n/a = no documented price (e.g. trn2.3xlarge is rented as EC2 Capacity "
+                    "Blocks, priced per block); see https://aws.amazon.com/ec2/pricing/"
                 )
 
     def create_development_environment(self) -> None:
@@ -1233,10 +1309,8 @@ class AWSEnvironmentChecker:
 
                 print("\n🚀 Your environment is now ready for ML research!")
                 print("\nRecommended next steps:")
-                print(
-                    "  1. Launch an instance: aws ec2 run-instances --instance-type trn1.2xlarge"
-                )
-                print("  2. Connect via SSH and install Neuron SDK")
+                for line in self._launch_next_steps():
+                    print(line)
                 print("  3. Start your ML experiments!")
 
             else:
@@ -1258,7 +1332,7 @@ Examples:
   python aws_environment_checker.py --auto-fix               # Check and fix issues
   python aws_environment_checker.py --create-dev-env         # Create full environment
   python aws_environment_checker.py --region us-west-2       # Check specific region
-  python aws_environment_checker.py --instances trn1.2xlarge # Check specific instances
+  python aws_environment_checker.py --instances trn2.3xlarge,trn1.2xlarge  # Specific instances
         """,
     )
 
