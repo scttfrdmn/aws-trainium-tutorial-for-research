@@ -10,6 +10,32 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Changed (docs: TorchNeuron first, PyTorch/XLA optional, #121)
+- **The docs lead with TorchNeuron.** That covers the README, VERSION_MATRIX, quick start, main
+  tutorial, best practices, tools and debugging, and every example's page. PyTorch/XLA material is
+  kept, under "Optional: PyTorch/XLA (Trn1, and libraries that need it)" headings.
+  - TorchNeuron's public-beta status is stated as a fact, with the reasons for defaulting to it.
+  - The measured costs stay visible:
+    - warm XLA is faster on NER (228.5 vs 199.5 samples/s);
+    - eager mode compiles per op and per shape;
+    - the S3 compile cache had no effect on TorchNeuron.
+- **The Quick Start leads with trn2.3xlarge on an EC2 Capacity Block.** `trn1.2xlarge` with
+  `--backend xla` is the cheaper alternative.
+- **New sections and labels:**
+  - The main tutorial's "Trying TorchNeuron" is now "Running on TorchNeuron"; the old anchor still
+    works.
+  - The best-practices training skeleton has a TorchNeuron version first.
+  - XLA-only examples are badged: `qwen3_lora`, the tensor-parallel fine-tune, satellite's torchrun
+    path, and the Inf2 train→serve pipeline.
+  - Native DDP on TorchNeuron is the documented default.
+- **Fixed:**
+  - The main tutorial's `{#id}` heading anchors don't render on GitHub, so its table of contents
+    and 13 inbound links were broken. They now use explicit `<a id>` anchors.
+  - validation/README no longer claims result artifacts are committed. They're gitignored;
+    VALIDATED.md is the committed record.
+  - Stale lines are corrected: the "#27 still open" note on cold `torch.compile`, antibody's
+    "Spearman 0.54", us-east-1 recommended for Trainium, and a python3.11 dev setup.
+
 ### Changed (TorchNeuron is the default path, #121)
 This reverses the earlier "TorchNeuron is beta; XLA leads until GA" policy (see "TorchNeuron
 framing: beta until GA" below). TorchNeuron is still AWS public beta as of Neuron 2.33.
