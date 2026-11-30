@@ -1,8 +1,9 @@
 # Antibody binding-affinity prediction with a small protein LM
 
-> **Assumed knowledge:** you've run the [biomedical NER example](biomedical_ner.py) (so the XLA path
-> + `eager`-attention lesson are familiar). No protein-biology background needed — a sequence is just
-> a string over a ~25-letter amino-acid alphabet.
+> **Assumed knowledge:** you've run the [biomedical NER example](biomedical_ner.py) (so the two
+> backends — TorchNeuron by default, PyTorch/XLA optional — and the `eager`-attention lesson are
+> familiar). No protein-biology background needed — a sequence is just a string over a ~25-letter
+> amino-acid alphabet.
 > **What you'll get:** a real antibody-engineering workflow on Trainium — fine-tune a small **ESM-2**
 > protein language model to predict **binding affinity from sequence**, scored by rank correlation —
 > and the recognition that protein LMs are "just transformers" that fit Trainium like any NLP model.
@@ -20,7 +21,7 @@ absolute error.
 |---|---|
 | Dense transformer matmul | ESM-2 is an ordinary encoder; affinity head is mean-pool + linear |
 | Static shapes | fixed `max_length=160` (antibody variable domains are ~110–130 aa) + `drop_last` → compiles once |
-| bf16-stable | `attn_implementation="eager"` — same HF-v5-SDPA-→-`nan` fix as the NER example |
+| Precision | **fp32 by default on TorchNeuron** (`autocast_bf16=False`: bf16 autocast cost accuracy here, see Status). On XLA the compiler casts to bf16 and `attn_implementation="eager"` keeps it finite — same HF-v5-SDPA-→-`nan` fix as the NER example |
 | Small + amortizable | 8M params, many epochs over a few thousand sequences → compile cost amortizes immediately |
 
 ## The task, concretely
@@ -38,11 +39,17 @@ absolute error.
 # Laptop smoke test (CPU, tiny subset — proves the code path):
 ANTIBODY_SMOKE=1 python examples/use_cases/antibody_affinity_slm.py
 
-# On a Trainium instance (real run):
+# On a Trainium instance (real run). device=auto picks TorchNeuron on Trn2/Trn3 (fp32 by default)
+# and PyTorch/XLA on Trn1, and prints which:
 python examples/use_cases/antibody_affinity_slm.py
+
+# Optional: force the PyTorch/XLA path (XLA venv):
+ANTIBODY_DEVICE=xla python examples/use_cases/antibody_affinity_slm.py
 ```
 
-> **Opt-in, beta:** a TorchNeuron backend also exists (`device="neuron"` / `ANTIBODY_DEVICE=neuron`; Trn2/Trn3 only; not validated on hardware yet). The XLA path above is the default.
+`ANTIBODY_COMPILE=1` adds `torch.compile(backend="neuron")` on TorchNeuron. bf16 autocast is the
+`autocast_bf16` config key (off by default; the harness's `antibody_affinity_slm_bf16` entry turns it
+on). Score this example on several seeds, not one run (see Status).
 
 > **Data source — why Hugging Face, not RODA?** The AWS Registry of Open Data has no antibody /
 > protein-binding benchmark; AbBibench lives on Hugging Face. (The
@@ -50,7 +57,10 @@ python examples/use_cases/antibody_affinity_slm.py
 
 ## Prerequisites
 
-- A Neuron instance (`trn1.2xlarge`) or any CPU box for the smoke run.
+- **Default path:** a Trn2 instance (`trn2.3xlarge`) with the DLAMI's TorchNeuron venv. Trn2 usually
+  needs an EC2 Capacity Block; see [Using Trn2](../../docs/quick-start.md#using-trn2).
+- **Optional XLA path:** a `trn1.2xlarge` with the PyTorch 2.9 / XLA venv.
+- Or any CPU box for the smoke run.
 - `pip install transformers datasets pandas huggingface_hub` (the Neuron stack comes from the DLAMI).
 
 ## Now try this with your own data
@@ -64,14 +74,32 @@ python examples/use_cases/antibody_affinity_slm.py
 
 ## Status
 
-✅ **Hardware-validated on trn1.2xlarge** (Neuron 2.30, torch 2.9.1, ESM-2 t6 8M, 8 epochs on the
-`2fjg` complex): **Spearman = 0.542**, Pearson = 0.638 on the held-out split — a real, useful
-ranking signal for candidate triage on a genuinely hard task.
+This example is gated on the **mean Spearman over 5 seeds** (`default_seeds` 1–5, `gate="mean"`,
+threshold 0.40), not a single run. Spearman on this small, hard split swings a lot with the random
+seed: on trn2.3xlarge (XLA, 2026-10-29) seeds 1–5 gave 0.41 ± 0.12, with one seed at 0.21, so whether
+a single run clears the gate is mostly luck. The harness runs seeds 1–5 by default (overridable with
+`--seeds`); each seed's artifact still records its own pass/fail, and a lone run shows in
+`VALIDATED.md` as "insufficient seeds".
 
-**Validated on a 5-seed mean, not a single run.** Spearman on this small, hard split swings a lot
-with the random seed: on trn2.3xlarge (2026-10-29) seeds 1–5 gave 0.41 ± 0.12, with one seed at
-0.21, so whether a single run clears the 0.40 gate is mostly luck. The validation harness therefore
-runs this example with seeds 1–5 by default (`default_seeds`, overridable with `--seeds`) and
-counts it as passing only when the *mean* Spearman across all five meets 0.40 (`gate="mean"`).
-Each seed's artifact still records its own pass/fail; a lone run shows in `VALIDATED.md` as
-"insufficient seeds".
+### TorchNeuron (default path)
+
+⚠️ **Not yet validated by the harness.** The fp32 default has a 5-seed result from a manual run on a
+`trn2.3xlarge` (2026-11-01, issue #24): **Spearman 0.430 ± 0.091**, which clears the mean gate. It shows as unvalidated in [`/VALIDATED.md`](../../VALIDATED.md) until the same sweep runs under
+the harness (on a Trn2 instance, in the TorchNeuron venv:
+`python -m validation.run_on_hardware --in-instance --example antibody_affinity_slm`, which runs
+seeds 1–5).
+
+Why fp32: with bf16 autocast, the harness 5-seed sweep on the same instance type **failed**, at
+Spearman **0.354 ± 0.023** (`antibody_affinity_slm_bf16`, issue #24). The gap was consistent across
+seeds, so the TorchNeuron default turns autocast off. (On XLA the setting is a no-op: bf16 comes from
+the compiler.)
+
+### Optional: PyTorch/XLA
+
+✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33.38, torch-neuronx 2.9): **Spearman
+0.41 ± 0.12**, passing the 0.40 mean gate. Single-seed runs on 2.33.38 gave 0.474 (`trn1.2xlarge`) and
+0.387 (`trn2.3xlarge`), which is the seed variance above.
+
+Earlier single-seed runs on `trn1.2xlarge` (Neuron 2.30 and 2.31.15, torch 2.9.1, ESM-2 t6 8M, 8
+epochs on the `2fjg` complex) reached **Spearman = 0.542**, Pearson = 0.638 on the held-out split — a real ranking
+signal for candidate triage on a genuinely hard task, but one seed.
