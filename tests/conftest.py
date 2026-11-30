@@ -31,6 +31,21 @@ def _hermetic_aws(request) -> None:
         yield
 
 
+@pytest.fixture(autouse=True)
+def _no_instance_metadata(request) -> None:
+    """Keep provenance tests off the real EC2 metadata service.
+
+    GitHub's hosted runners can be EC2 instances, where IMDSv2 answers: provenance then records
+    e.g. ``m8id.xlarge`` and artifact names gain an ``@<instance>`` suffix the tests don't expect.
+    Tests that care about the instance set ``instance_type`` explicitly.
+    """
+    if request.node.get_closest_marker("aws"):
+        yield
+        return
+    with patch("validation.provenance.detect_instance_type", return_value=None):
+        yield
+
+
 @pytest.fixture
 def mock_aws_credentials() -> None:
     """Mock AWS credentials for testing"""
