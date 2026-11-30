@@ -25,11 +25,11 @@ from validation.provenance import meets_thresholds  # noqa: E402
 
 
 def _load_results() -> dict[str, list[dict]]:
-    """Load all result artifacts, grouped by example module path.
+    """Load all result artifacts, grouped by registry key (``registry.canonical_key``).
 
-    An example may have MORE than one artifact now -- one per instance it was validated on (e.g.
-    trn1.2xlarge and trn2.48xlarge). Each example maps to a list of its per-instance results, sorted
-    by instance type so the rendered rows are stable.
+    An entry may have MORE than one artifact -- one per instance it was validated on (e.g.
+    trn1.2xlarge and trn2.3xlarge) or per seed. Each key maps to a list of its results, sorted by
+    instance type so the rendered rows are stable. Artifacts from before #121 map onto today's keys.
     """
     results: dict[str, list[dict]] = {}
     if RESULTS_DIR.is_dir():
@@ -38,7 +38,8 @@ def _load_results() -> dict[str, list[dict]]:
                 data = json.loads(path.read_text())
             except (OSError, json.JSONDecodeError):
                 continue
-            results.setdefault(data.get("example", path.stem), []).append(data)
+            key = registry.canonical_key(data) or data.get("example", path.stem)
+            results.setdefault(key, []).append(data)
     for rows in results.values():
         # Seed-sweep artifacts (``seed`` set) order numerically within their instance; artifacts
         # without the field (all pre-sweep ones) keep their previous order.
@@ -51,11 +52,9 @@ def _load_results() -> dict[str, list[dict]]:
     return results
 
 
-def _rows_for(
-    results: dict[str, list[dict]], ex, variant: str | None = None
-) -> list[dict]:
-    """Artifacts for one registry entry: same module AND same variant (None = the XLA default)."""
-    return [r for r in results.get(ex.module, []) if r.get("variant") == variant]
+def _rows_for(results: dict[str, list[dict]], ex) -> list[dict]:
+    """Artifacts for one registry entry."""
+    return list(results.get(ex.key, []))
 
 
 _TABLE_HEADER = (
@@ -243,43 +242,70 @@ def render(clock: str | None = None) -> str:
         lines.append(f"_Last rendered: {clock}_")
         lines.append("")
 
-    total = len(registry.EXAMPLES)
-    passed = sum(
-        1 for ex in registry.EXAMPLES if _passed_on_any(_rows_for(results, ex), ex)
-    )
-    # Distinct instances, not artifacts: a seed sweep on one instance is not "more than one instance".
-    multi = sum(
-        1
-        for ex in registry.EXAMPLES
-        if len({r.get("instance_type") for r in _rows_for(results, ex)}) > 1
-    )
-    coverage = f"**Coverage: {passed}/{total} examples validated on hardware.**"
-    if multi:
-        coverage += (
-            f" ({multi} validated on more than one instance — one row each below.)"
+    def coverage(examples) -> tuple[int, int, int]:
+        """(passed, total, validated on >1 instance) for one set of entries."""
+        passed = sum(1 for ex in examples if _passed_on_any(_rows_for(results, ex), ex))
+        # Distinct instances, not artifacts: a seed sweep on one instance is not "more than one".
+        multi = sum(
+            1
+            for ex in examples
+            if len({r.get("instance_type") for r in _rows_for(results, ex)}) > 1
         )
-    lines.append(coverage)
-    lines.append("")
+        return passed, len(examples), multi
 
+    passed, total, multi = coverage(registry.EXAMPLES)
+    lines.append("## TorchNeuron (default path; Trn2/Trn3)")
+    lines.append("")
+    lines.append(
+        "The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+, "
+        '`device="neuron"`; public beta as of Neuron SDK 2.33). These are the runs the coverage '
+        "line counts."
+    )
+    lines.append("")
+    cov = f"**Coverage: {passed}/{total} examples validated on hardware.**"
+    if multi:
+        cov += f" ({multi} validated on more than one instance — one row each below.)"
+    lines.append(cov)
+    lines.append("")
     lines.extend(_TABLE_HEADER)
     for ex in registry.EXAMPLES:
         lines.extend(_table_rows(ex, _rows_for(results, ex)))
 
-    # TorchNeuron variants (native backend, Trn2/Trn3 only) -- listed separately and NOT counted in
-    # the coverage line above, which tracks the XLA path that runs on every Trainium generation.
-    torchneuron = getattr(registry, "TORCHNEURON_EXAMPLES", ())
-    if torchneuron:
+    extras = getattr(registry, "TORCHNEURON_EXTRAS", ())
+    if extras:
         lines.append("")
-        lines.append("## TorchNeuron (native backend, public beta; Trn2/Trn3 only)")
+        lines.append("### More TorchNeuron configurations")
         lines.append("")
         lines.append(
-            "The same examples run on AWS's native PyTorch backend (`torch-neuronx` 2.13+, "
-            '`device="neuron"`). Not counted in the coverage line above.'
+            "Other settings of the same examples (e.g. eager vs `torch.compile`, bf16 vs fp32), kept "
+            "for comparison. Not counted in the coverage line."
         )
         lines.append("")
         lines.extend(_TABLE_HEADER)
-        for ex in torchneuron:
-            lines.extend(_table_rows(ex, _rows_for(results, ex, variant=ex.key)))
+        for ex in extras:
+            lines.extend(_table_rows(ex, _rows_for(results, ex)))
+
+    xla = getattr(registry, "XLA_EXAMPLES", ())
+    if xla:
+        x_passed, x_total, x_multi = coverage(xla)
+        lines.append("")
+        lines.append("## PyTorch/XLA (optional; the path on Trn1)")
+        lines.append("")
+        lines.append(
+            'The same examples on the PyTorch/XLA path (`torch-neuronx` 2.9, `device="xla"`): '
+            "the only path on Trn1, and the stack AWS's optimum-neuron libraries still need."
+        )
+        lines.append("")
+        x_cov = (
+            f"**XLA coverage: {x_passed}/{x_total} examples validated on hardware.**"
+        )
+        if x_multi:
+            x_cov += f" ({x_multi} validated on more than one instance — one row each below.)"
+        lines.append(x_cov)
+        lines.append("")
+        lines.extend(_TABLE_HEADER)
+        for ex in xla:
+            lines.extend(_table_rows(ex, _rows_for(results, ex)))
 
     # Multi-process (torchrun) examples — validated by manual launch, not the single-device
     # auto-harness, so they carry no results/*.json. Listed separately so the count above stays
@@ -323,7 +349,18 @@ def render(clock: str | None = None) -> str:
     lines.append(
         "- ⚠️ **unvalidated** — no provenance artifact yet; not proven on hardware."
     )
-    if any(e.gate == "mean" for e in (*registry.EXAMPLES, *torchneuron)):
+    lines.append(
+        "- A full run that reports a different backend than its entry's (e.g. a silent CPU "
+        "fallback) is recorded as ❌ failed."
+    )
+    if any(
+        e.gate == "mean"
+        for e in (
+            *registry.EXAMPLES,
+            *registry.TORCHNEURON_EXTRAS,
+            *registry.XLA_EXAMPLES,
+        )
+    ):
         lines.append(
             "- **(mean)** / ⚠️ **insufficient seeds** — the example is gated on the mean of its "
             "metric over a multi-seed sweep (`gate: mean`); a run with fewer seeds than its "

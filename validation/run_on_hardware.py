@@ -11,12 +11,18 @@ Two modes:
     only with `--yes`, provisions it (spawn or awscli) to execute the in-instance mode remotely.
     Without `--yes` it prints the plan and exits (dry run) -- no paid resources are touched.
 
+Two backends (``--backend``): ``neuron`` (default) runs the TorchNeuron entries on Trn2/Trn3 in the
+DLAMI's TorchNeuron venv; ``xla`` runs the optional PyTorch/XLA entries (``<key>_xla``), e.g. on Trn1.
+
 Examples:
     # Local dry-run: show exactly what would be launched (no cost):
-    python -m validation.run_on_hardware --instance trn1.2xlarge --region us-east-2
+    python -m validation.run_on_hardware --instance trn2.3xlarge --region ap-southeast-4
 
-    # On a Trainium instance: validate everything and write artifacts:
+    # On a Trn2 instance (TorchNeuron venv active): validate the default examples:
     python -m validation.run_on_hardware --in-instance --all
+
+    # On a Trn1 instance (XLA venv active): validate the PyTorch/XLA entries:
+    python -m validation.run_on_hardware --in-instance --all --backend xla
 
     # On a Trainium instance: just one example, real config:
     python -m validation.run_on_hardware --in-instance --example ner_biomedical
@@ -70,10 +76,8 @@ def _run_one(
     )
     result = capture_environment(result, clock=clock)
     result.thresholds = dict(example.thresholds)
-    if example in registry.TORCHNEURON_EXAMPLES:
-        result.variant = (
-            example.key
-        )  # same module as the XLA example; keep the artifacts apart
+    # Several entries share a module (ner_biomedical / _compile / _xla); the key keeps them apart.
+    result.variant = example.key
     config = dict(example.smoke_config if smoke else example.full_config)
     if seed is not None:
         config = {**config, "seed": seed}
@@ -109,12 +113,23 @@ def _run_one(
     result.metrics = {
         k: float(v) for k, v in metrics.items() if isinstance(v, (int, float))
     }
+    ran = metrics.get("backend")
+    result.backend = ran if isinstance(ran, str) else None
 
     # Smoke runs don't gate on the real thresholds (tiny data, 1 epoch); they only prove the code
     # path executes. Hardware (full) runs are gated.
     if smoke:
         result.status = "passed"
         result.error = None
+        return result
+
+    # A full run must have used the entry's backend: the examples fall back to CPU (with only a
+    # warning) when the requested backend is missing, and that run must not count as validated.
+    if result.backend != example.backend:
+        result.error = (
+            f"ran on backend {result.backend!r}, expected {example.backend!r} "
+            "(fell back? check that the matching venv is active)"
+        )
         return result
 
     ok, failures = meets_thresholds(result.metrics, example.thresholds)
@@ -173,8 +188,11 @@ def run_in_instance(
     clock: str | None,
     isolate: bool = True,
     seeds: list[int] | None = None,
+    backend: str = "neuron",
 ) -> int:
     """Run the selected examples on the current host and write artifacts. Returns exit code.
+
+    No ``keys`` runs every entry for ``backend`` (``registry.for_backend``).
 
     With more than one run (examples x seeds) and ``isolate`` set (the default), each run gets its
     own child process (see ``_run_isolated``); a single run always stays in-process. ``seeds``
@@ -183,7 +201,9 @@ def run_in_instance(
     registry config, exactly as before (see ``_seeds_for``).
     """
     examples = (
-        registry.EXAMPLES if not keys else [e for k in keys if (e := registry.get(k))]
+        registry.for_backend(backend)
+        if not keys
+        else [e for k in keys if (e := registry.get(k))]
     )
     if keys and len(examples) != len(keys):
         missing = [k for k in keys if registry.get(k) is None]
@@ -235,21 +255,40 @@ def run_in_instance(
 _EXAMPLE_DEPS = "transformers datasets rasterio pymatgen biopython scikit-learn scipy"
 
 
-# Default stack for --create-venv: the PyTorch 2.9 / XLA path every example uses. The CPU torch index
-# keeps pip from pulling multi-GB CUDA torch wheels for `torch==2.9.*`.
-_DEFAULT_VENV_PACKAGES = "torch-neuronx==2.9.* neuronx-cc==2.*"
+# Stack --create-venv installs per backend. The CPU torch index keeps pip from pulling multi-GB CUDA
+# torch wheels. TorchNeuron's pins are the quickstart's; XLA's is the PyTorch 2.9 path.
+_VENV_PACKAGES = {
+    "neuron": "torch-neuronx==2.14.* neuronx-cc==2.* nki",
+    "xla": "torch-neuronx==2.9.* neuronx-cc==2.*",
+}
 _PIP_INDEXES = (
     "--extra-index-url https://pip.repos.neuron.amazonaws.com "
     "--extra-index-url https://download.pytorch.org/whl/cpu"
 )
 
-# Fail fast if the activated environment isn't the XLA stack. A DLAMI can carry several PyTorch venvs
-# (e.g. the 2.33 multi-framework DLAMI ships TorchNeuron 2.14 and vLLM torch-xla 2.13 venvs but no
-# torch-neuronx 2.9), and running the examples under the wrong one would produce misleading results.
+# Fail fast if the activated environment isn't the backend's stack. A DLAMI can carry several PyTorch
+# venvs (e.g. the 2.33 multi-framework DLAMI ships TorchNeuron 2.14 and vLLM torch-xla 2.13 venvs but
+# no torch-neuronx 2.9), and running the examples under the wrong one would produce misleading results.
 _XLA_STACK_GUARD = (
     'python3 -c "import torch, torch_xla, torch_neuronx; '
     "print('XLA stack OK: torch', torch.__version__, '| torch-neuronx', torch_neuronx.__version__)\"; "
 )
+_NEURON_STACK_GUARD = (
+    'python3 -c "import torch, torch_neuronx; '
+    "assert torch.neuron.is_available(), 'torch.neuron.is_available() is False'; "
+    "print('TorchNeuron stack OK: torch', torch.__version__, '| torch-neuronx', torch_neuronx.__version__)\"; "
+)
+_STACK_GUARDS = {"neuron": _NEURON_STACK_GUARD, "xla": _XLA_STACK_GUARD}
+
+# The DLAMI's preinstalled venvs to try (names are SDK-versioned; globbed) when --venv isn't given.
+_VENV_GLOBS = {
+    "neuron": "/opt/aws_neuronx_venv_torch_neuronx_*",
+    "xla": "/opt/aws_neuronx_venv_pytorch_2_9 /opt/aws_neuronx_venv_pytorch*",
+}
+
+# Neuron DLAMI SSM family per backend: the multi-framework DLAMI ships the TorchNeuron venv; the
+# PyTorch 2.9 DLAMI ships the XLA venv (the 2.33 multi-framework one has none; use --create-venv).
+_DLAMI_FAMILIES = {"neuron": "multi-framework", "xla": "pytorch-2.9"}
 
 
 def _bootstrap_prefix(
@@ -257,17 +296,20 @@ def _bootstrap_prefix(
     git_ref: str,
     venv: str | None = None,
     create_venv: bool = False,
-    venv_packages: str = _DEFAULT_VENV_PACKAGES,
+    venv_packages: str | None = None,
+    backend: str = "neuron",
 ) -> str:
     """Bash that prepares a bare Neuron DLAMI: activate a venv, clone the repo, install deps.
 
-    With ``venv`` set, activate exactly that venv (creating it and installing ``venv_packages`` first
-    when ``create_venv`` is set and it doesn't exist). Without it, fall back to globbing the DLAMI's
-    preinstalled PyTorch venv. Either way the XLA-stack guard runs before anything else, so a wrong
-    venv stops the run instead of silently validating the wrong stack. Leaves the shell cd'd into the
-    repo so the harness invocation that follows runs in-tree.
+    With ``venv`` set, activate exactly that venv (creating it and installing ``venv_packages``, by
+    default the ``backend``'s stack, first when ``create_venv`` is set and it doesn't exist). Without
+    it, fall back to globbing the DLAMI's preinstalled venv for ``backend``. Either way the backend's
+    stack guard runs before anything else, so a wrong venv stops the run instead of silently
+    validating the wrong stack. Leaves the shell cd'd into the repo so the harness invocation that
+    follows runs in-tree.
     """
     repo_dir = repo_url.rstrip("/").rsplit("/", 1)[-1]
+    venv_packages = venv_packages or _VENV_PACKAGES[backend]
     if venv:
         v = shlex.quote(venv)
         pkgs = " ".join(shlex.quote(p) for p in venv_packages.split())
@@ -284,15 +326,15 @@ def _bootstrap_prefix(
             else f". {v}/bin/activate; "
         )
     else:
-        # Activate the DLAMI's preinstalled PyTorch-Neuron venv (name is SDK-versioned; glob it).
+        # Activate the DLAMI's preinstalled venv for the backend (name is SDK-versioned; glob it).
         activate = (
-            "for v in /opt/aws_neuronx_venv_pytorch_2_9 /opt/aws_neuronx_venv_pytorch*; do "
+            f"for v in {_VENV_GLOBS[backend]}; do "
             '[ -f "$v/bin/activate" ] && . "$v/bin/activate" && break; done; '
         )
     return (
         "set -e; "
         f"{activate}"
-        f"{_XLA_STACK_GUARD}"
+        f"{_STACK_GUARDS[backend]}"
         "cd ~; "
         f"[ -d {repo_dir} ] || git clone --depth 1 --branch {git_ref} {repo_url}; "
         f"cd {repo_dir}; "
@@ -302,9 +344,30 @@ def _bootstrap_prefix(
 
 def run_local(args: argparse.Namespace) -> int:
     """Build a launch plan and (only with --yes) provision the instance. Returns exit code."""
-    keys = args.example or [e.key for e in registry.EXAMPLES]
+    keys = args.example or [e.key for e in registry.for_backend(args.backend)]
+    # One launch = one venv = one backend, so every selected entry must use --backend's stack.
+    unknown = [k for k in keys if registry.get(k) is None]
+    if unknown:
+        print(f"ERROR: unknown example key(s): {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    mismatched = [
+        k
+        for k in keys
+        if (ex := registry.get(k)) is not None
+        and ex not in registry.TORCHRUN_EXAMPLES
+        and ex.backend != args.backend
+    ]
+    if mismatched:
+        print(
+            f"ERROR: {', '.join(mismatched)} not on --backend {args.backend}; launch each "
+            "backend separately (they need different venvs).",
+            file=sys.stderr,
+        )
+        return 2
     example_flag = (
-        "--all" if not args.example else f"--example {' '.join(args.example)}"
+        f"--all --backend {args.backend}"
+        if not args.example
+        else f"--example {' '.join(args.example)}"
     )
     # Run inside a detached tmux session so the validation survives SSH disconnects and can be
     # re-attached for live progress (`tmux attach -t validate`) without racing connection timeouts.
@@ -350,6 +413,7 @@ def run_local(args: argparse.Namespace) -> int:
             venv=args.venv,
             create_venv=args.create_venv,
             venv_packages=args.venv_packages,
+            backend=args.backend,
         )
     else:
         setup = "cd /opt/tutorial 2>/dev/null || cd ~/tutorial 2>/dev/null || cd ~/aws-trainium-tutorial-for-research; "
@@ -385,6 +449,7 @@ def run_local(args: argparse.Namespace) -> int:
         image_id=args.image_id,
         availability_zone=args.az,
         capacity_reservation_id=args.capacity_reservation_id,
+        dlami_family=_DLAMI_FAMILIES[args.backend],
     )
 
     print(plan.describe())
@@ -415,7 +480,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run examples on THIS host (use on a Neuron instance).",
     )
     p.add_argument(
-        "--all", action="store_true", help="Validate all registered examples."
+        "--all",
+        action="store_true",
+        help="Validate every registered example for --backend.",
+    )
+    p.add_argument(
+        "--backend",
+        choices=["neuron", "xla"],
+        default="neuron",
+        help="neuron (default): the TorchNeuron entries, Trn2/Trn3, TorchNeuron venv. xla: the "
+        "optional PyTorch/XLA entries (<key>_xla; e.g. Trn1), XLA venv. Selects the --all set, the "
+        "venv guard, the DLAMI, and the --create-venv stack.",
     )
     p.add_argument(
         "--example",
@@ -446,13 +521,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--instance",
-        default="trn1.2xlarge",
-        help="Instance type for local launch (default: trn1.2xlarge).",
+        default="trn2.3xlarge",
+        help="Instance type for local launch (default: trn2.3xlarge; use trn1.2xlarge with "
+        "--backend xla).",
     )
     p.add_argument(
         "--region",
-        default="us-east-2",
-        help="AWS region for local launch (default: us-east-2).",
+        default="ap-southeast-4",
+        help="AWS region for local launch (default: ap-southeast-4, one of the two regions that "
+        "offered trn2.3xlarge in Oct 2026; sa-east-1 is the other).",
     )
     p.add_argument(
         "--launcher",
@@ -499,26 +576,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Prepend repo clone + example-dependency install to the remote command, for a bare "
         "Neuron DLAMI that doesn't already have the tutorial checked out. Activates the DLAMI's "
-        "preinstalled PyTorch-Neuron venv; does NOT reinstall torch/torch-neuronx.",
+        "preinstalled venv for --backend; does NOT reinstall torch/torch-neuronx.",
     )
     p.add_argument(
         "--venv",
         default=None,
         metavar="PATH",
-        help="With --bootstrap: activate exactly this venv instead of globbing the DLAMI's "
-        "/opt/aws_neuronx_venv_pytorch*. A guard then checks it imports torch_xla + torch_neuronx.",
+        help="With --bootstrap: activate exactly this venv instead of globbing the DLAMI's venv for "
+        "--backend. A guard then checks it is that backend's stack (neuron: torch.neuron is "
+        "available; xla: torch_xla + torch_neuronx import).",
     )
     p.add_argument(
         "--create-venv",
         action="store_true",
-        help="With --venv: create it if missing and install --venv-packages (for DLAMIs that don't "
-        "ship a PyTorch 2.9 / XLA venv, e.g. the 2.33 multi-framework DLAMI).",
+        help="With --venv: create it if missing and install --venv-packages (for DLAMIs without the "
+        "backend's venv, e.g. --backend xla on the 2.33 multi-framework DLAMI).",
     )
     p.add_argument(
         "--venv-packages",
-        default=_DEFAULT_VENV_PACKAGES,
+        default=None,
         metavar="SPECS",
-        help=f"Space-separated pip specs for --create-venv (default: {_DEFAULT_VENV_PACKAGES!r}).",
+        help="Space-separated pip specs for --create-venv (default: the --backend stack, "
+        f"neuron {_VENV_PACKAGES['neuron']!r}, xla {_VENV_PACKAGES['xla']!r}).",
     )
     p.add_argument(
         "--az",
@@ -537,9 +616,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--post-command",
         default=None,
         metavar="SHELL",
-        help="Shell to run on the instance after the harness, inside the repo checkout (e.g. a "
-        "TorchNeuron smoke check in a different venv). Artifacts it writes under "
-        "validation/results are uploaded with --results-s3.",
+        help="Shell to run on the instance after the harness, inside the repo checkout (e.g. "
+        "`python -m validation.torchneuron_smoke`). Artifacts it writes under validation/results "
+        "are uploaded with --results-s3.",
     )
     p.add_argument(
         "--repo-url",
@@ -583,6 +662,7 @@ def main(argv: list[str] | None = None) -> int:
             clock=args.clock,
             isolate=not args.no_isolate,
             seeds=args.seeds,
+            backend=args.backend,
         )
     return run_local(args)
 

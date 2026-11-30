@@ -131,13 +131,13 @@ def test_run_child_reports_silent_crash():
 
 
 def test_cv_compile_registry_entry():
-    ex = registry.get("cv_utilization_spike_torchneuron_compile")
-    base = registry.get("cv_utilization_spike_torchneuron")
+    """The default cv entry compiles; the eager configuration is a not-counted extra."""
+    base = registry.get("cv_utilization_spike")
+    ex = registry.get("cv_utilization_spike_eager")
     assert ex is not None and base is not None
-    assert ex in registry.TORCHNEURON_EXAMPLES
-    assert ex.key not in {e.key for e in registry.EXAMPLES}
-    assert ex.full_config["compile"] is True
-    assert ex.full_config == {**base.full_config, "compile": True}
+    assert base in registry.EXAMPLES and base.full_config["compile"] is True
+    assert ex in registry.TORCHNEURON_EXTRAS
+    assert ex.full_config == {**base.full_config, "compile": False}
     assert (ex.module, ex.thresholds, ex.smoke_config, ex.instances) == (
         base.module,
         base.thresholds,

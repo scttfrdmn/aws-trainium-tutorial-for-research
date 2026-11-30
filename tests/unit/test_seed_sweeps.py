@@ -40,18 +40,16 @@ def test_seeded_filename_suffix_and_no_collision(tmp_path: Path):
 
 
 def test_unseeded_naming_unchanged(tmp_path: Path):
-    """Without a seed the filename is exactly the pre-sweep one (existing artifacts keep names)."""
+    """Without a seed the filename has no ``#s`` suffix (existing artifacts keep names)."""
     r = ValidationResult(example=_NER, status="passed")
     assert r.write(tmp_path).name == f"{_NER}.json"
     r = ValidationResult(
         example=_NER,
         status="passed",
         instance_type="trn2.3xlarge",
-        variant="ner_biomedical_torchneuron",
+        variant="ner_biomedical",
     )
-    assert (
-        r.write(tmp_path).name == f"{_NER}+ner_biomedical_torchneuron@trn2.3xlarge.json"
-    )
+    assert r.write(tmp_path).name == f"{_NER}+ner_biomedical@trn2.3xlarge.json"
 
 
 def test_json_roundtrip_with_and_without_seed(tmp_path: Path):
@@ -74,6 +72,7 @@ def _write_sweep(results_dir: Path, ex, f1s: list[float], statuses: list[str]):
     for seed, (f1, status) in enumerate(zip(f1s, statuses, strict=True)):
         ValidationResult(
             example=ex.module,
+            variant=ex.key,
             status=status,
             instance_type="trn1.2xlarge",
             seed=seed,
@@ -100,6 +99,7 @@ def test_render_aggregates_sweep_all_pass(tmp_path: Path, monkeypatch):
     # An unseeded artifact on another instance still renders its own plain row.
     ValidationResult(
         example=ex.module,
+        variant=ex.key,
         status="passed",
         instance_type="trn2.3xlarge",
         metrics={mk: 0.8465},
@@ -197,7 +197,7 @@ def test_single_seed_runs_in_process_with_seed_in_config(tmp_path: Path, monkeyp
         roh.run_in_instance(["ner_biomedical"], smoke=True, clock=None, seeds=[5]) == 0
     )
     assert seen["seed"] == 5
-    artifact = tmp_path / "results" / f"{_NER}#s5.json"
+    artifact = tmp_path / "results" / f"{_NER}+ner_biomedical#s5.json"
     assert json.loads(artifact.read_text())["seed"] == 5
 
 

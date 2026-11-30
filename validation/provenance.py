@@ -113,6 +113,7 @@ def detect_neuron_sdk() -> dict[str, str | None]:
     info: dict[str, str | None] = {
         "torch": pkg("torch"),
         "torch_neuronx": pkg("torch-neuronx"),
+        "torch_xla": pkg("torch-xla"),
         "neuronx_cc": pkg("neuronx-cc"),
         "neuronx_distributed": pkg("neuronx-distributed"),
         "transformers": pkg("transformers"),
@@ -163,12 +164,16 @@ class ValidationResult:
     versions: dict[str, str | None] = field(default_factory=dict)
     log_path: str | None = None
     error: str | None = None
-    # Registry key of a non-default variant of `example` (e.g. a TorchNeuron run of the same module).
-    # Kept out of the filename/row for the default (XLA) runs so existing artifacts are unchanged.
+    # Registry key this run validates (several keys share one module, e.g. ner_biomedical and
+    # ner_biomedical_xla). Artifacts from before #121 used older keys or none at all; see
+    # registry.canonical_key.
     variant: str | None = None
     # Random seed of one run in a seed sweep (`run_on_hardware --seeds`). None for ordinary
     # single runs, which keeps their filenames unchanged; artifacts predating the field lack it.
     seed: int | None = None
+    # Device backend the example reported it actually ran on ("neuron" | "xla" | "cpu" | "cuda").
+    # None in artifacts predating the field (#121).
+    backend: str | None = None
 
     def to_json(self) -> str:
         """Return a stable, pretty-printed JSON representation."""
@@ -184,7 +189,9 @@ class ValidationResult:
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def write(self, results_dir: Path) -> Path:
-        """Write this result to results_dir/<example-slug>[@<instance>][#s<seed>].json; return it.
+        """Write this result to results_dir/<example-slug>[+<key>][@<instance>][#s<seed>].json.
+
+        ``+<key>`` (the ``variant``) keeps entries that share a module apart.
 
         When ``instance_type`` is set, it's appended (``…@trn1.2xlarge.json``) so results for the
         SAME example on DIFFERENT instances coexist instead of overwriting each other -- that's what
