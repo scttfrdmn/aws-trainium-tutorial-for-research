@@ -14,8 +14,9 @@ keeps the example self-contained (no external tokenizer) and is exactly how the 
 tokenizes structural text.
 
 What this demonstrates for Trainium users:
-    * **Pretraining a transformer decoder from scratch** on the PyTorch/XLA path — the generative
-      counterpart to the encoder fine-tunes elsewhere in this repo. Causal self-attention, a fixed
+    * **Pretraining a transformer decoder from scratch** on Trainium (TorchNeuron by default,
+      PyTorch/XLA optional) — the generative counterpart to the encoder fine-tunes elsewhere in
+      this repo. Causal self-attention, a fixed
       context window, next-token cross-entropy.
     * **Build in the form the hardware wants** — a **fixed block size** (every sequence padded/cropped
       to `block_size`) + `drop_last` so the graph compiles once; bf16-stable hand-written attention
@@ -70,8 +71,9 @@ class CrystalConfig:
     dataset_name: str = DEFAULT_DATASET
     formula_column: str = "Reduced Formula"
     cif_column: str = "CIF"
-    # "xla" (Trainium, default) | "neuron" (TorchNeuron beta, Trn2/Trn3, opt-in) | "cpu" | "cuda"
-    device: str = "xla"
+    # "auto" (default: TorchNeuron if available, else PyTorch/XLA, else CPU) | "neuron" (TorchNeuron,
+    # Trn2/Trn3) | "xla" (PyTorch/XLA, Trn1/Trn2) | "cpu" | "cuda"
+    device: str = "auto"
     # TorchNeuron only (device="neuron"): torch.compile(backend="neuron") + bf16 autocast.
     compile: bool = False
     autocast_bf16: bool = True
@@ -338,12 +340,12 @@ def _structure_validity_rate(cif_texts: list[str]) -> float:
     return valid / len(cif_texts)
 
 
-def run(config: dict | None = None) -> dict[str, float]:
+def run(config: dict | None = None) -> dict[str, Any]:
     """Train the crystal-CIF GPT; return metrics (the harness entrypoint).
 
     Gated metric: ``inv_val_perplexity`` = 1/perplexity, in (0, 1], higher is better (so the
     harness's ``metric >= threshold`` gate works). Also reports raw ``val_perplexity``, ``val_loss``,
-    and the pymatgen ``validity_rate``.
+    the pymatgen ``validity_rate``, and ``backend`` (what actually ran).
     """
     import math
     import time
@@ -377,7 +379,7 @@ def run(config: dict | None = None) -> dict[str, float]:
     model = _build_model(cfg, len(chars), pad_id).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"   model params: {n_params / 1e6:.1f}M")
-    # Only device="neuron" (TorchNeuron, beta) changes fwd/amp; on XLA fwd is the model itself.
+    # Only the TorchNeuron backend changes fwd/amp; on XLA/CPU fwd is the model itself.
     fwd, amp = wrap_model(
         model, backend, compile=cfg.compile, autocast_bf16=cfg.autocast_bf16
     )
@@ -467,6 +469,7 @@ def run(config: dict | None = None) -> dict[str, float]:
         )
 
     metrics = {
+        "backend": backend,
         # Gated metric: inverse perplexity in (0, 1], higher = better. A trained char-LM on CIF
         # text reaches low single-digit perplexity (inv >= 0.1); the untrained smoke run sits near 0.
         "inv_val_perplexity": float(1.0 / val_ppl) if val_ppl else 0.0,
@@ -490,8 +493,8 @@ def run(config: dict | None = None) -> dict[str, float]:
 def main() -> None:
     """CLI entrypoint; CRYSTAL_SMOKE runs a tiny CPU configuration.
 
-    CRYSTAL_DEVICE=neuron opts into TorchNeuron (beta, Trn2/Trn3); CRYSTAL_COMPILE=1 adds
-    torch.compile. Both apply on top of CRYSTAL_SMOKE.
+    CRYSTAL_DEVICE picks the backend (auto | neuron | xla | cpu | cuda); CRYSTAL_COMPILE=1 adds
+    torch.compile on TorchNeuron. Both apply on top of CRYSTAL_SMOKE.
     """
     cfg: dict[str, Any] = {}
     if os.environ.get("CRYSTAL_SMOKE") or os.environ.get("NER_SMOKE"):

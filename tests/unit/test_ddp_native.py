@@ -1,8 +1,9 @@
-"""Unit tests for the opt-in native-PyTorch DDP path of examples/distributed/data_parallel_ner.py.
+"""Unit tests for the device/backend selection of examples/distributed/data_parallel_ner.py.
 
-The backend-selection logic is a pure function, so it's tested here without torch. The real
-2-process gloo run (``DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1 torchrun --nproc_per_node=2
-examples/distributed/data_parallel_ner.py``) is exercised manually -- it downloads a model/dataset.
+The backend-selection logic is pure (or takes an injectable ``auto_backend``), so it's tested here
+without torch. The real 2-process gloo run (``DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1
+torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py``) is exercised manually --
+it downloads a model/dataset.
 """
 
 from __future__ import annotations
@@ -47,9 +48,9 @@ def test_module_imports_without_torch():
     assert proc.returncode == 0, proc.stderr
 
 
-def test_default_config_is_xla():
+def test_default_config_is_auto():
     cfg = _mod().DDPConfig.from_dict({})
-    assert cfg.device == "xla"
+    assert cfg.device == "auto"
     assert cfg.pg_backend is None
     assert cfg.compile is False
 
@@ -73,33 +74,68 @@ def test_cpu_explicit_backend_honored():
     assert _mod().resolve_pg_backend("cpu", "mpi") == "mpi"
 
 
-def test_neuron_without_backend_raises_clear_error():
-    with pytest.raises(ValueError) as exc:
-        _mod().resolve_pg_backend("neuron")
-    msg = str(exc.value)
-    assert "DDP_PG_BACKEND" in msg
-    assert "UNVERIFIED" in msg
-    assert "validation/torchneuron_facts.py" in msg
+def test_neuron_defaults_to_neuron_backend():
+    """TorchNeuron's collective backend is "neuron" (gloo/nccl fail there; trn2.3xlarge, 2.33)."""
+    assert _mod().resolve_pg_backend("neuron") == "neuron"
 
 
 def test_neuron_explicit_backend_honored():
     assert _mod().resolve_pg_backend("neuron", "some-backend") == "some-backend"
 
 
-def test_neuron_candidates_probe_only_available():
-    resolve = _mod().resolve_pg_backend
-    avail = {"b"}.__contains__
-    assert resolve("neuron", candidates=["a", " b ", "c"], is_available=avail) == "b"
-    with pytest.raises(ValueError, match="Probed and unavailable"):
-        resolve("neuron", candidates=["a", "c"], is_available=avail)
-    # Candidates without an availability probe are never trusted.
-    with pytest.raises(ValueError):
-        resolve("neuron", candidates=["a"], is_available=None)
-
-
 def test_unknown_device_rejected():
     with pytest.raises(ValueError, match="Unknown DDP device"):
         _mod().resolve_pg_backend("tpu")
+
+
+def test_resolve_ddp_device_explicit_passthrough(monkeypatch):
+    m = _mod()
+    import examples.use_cases._device as dev
+
+    monkeypatch.setattr(dev, "auto_backend", lambda: pytest.fail("auto_backend called"))
+    for device in ("neuron", "xla", "cpu"):
+        assert m.resolve_ddp_device(device) == device
+
+
+@pytest.mark.parametrize("chosen", ["neuron", "xla", "cpu"])
+def test_resolve_ddp_device_auto_logs_on_rank0(monkeypatch, capsys, chosen):
+    m = _mod()
+    import examples.use_cases._device as dev
+
+    monkeypatch.setattr(dev, "auto_backend", lambda: chosen)
+    monkeypatch.setenv("RANK", "0")
+    assert m.resolve_ddp_device("auto") == chosen
+    assert f"[device] device=auto -> {chosen}" in capsys.readouterr().out
+    monkeypatch.setenv("RANK", "1")
+    assert m.resolve_ddp_device("auto") == chosen
+    assert capsys.readouterr().out == ""  # one log line per job, not per rank
+
+
+@pytest.mark.parametrize(
+    ("chosen", "path"), [("neuron", "native"), ("cpu", "native"), ("xla", "xla")]
+)
+def test_train_ddp_routes_auto_to_resolved_path(monkeypatch, chosen, path):
+    m = _mod()
+    import examples.use_cases._device as dev
+
+    monkeypatch.setattr(dev, "auto_backend", lambda: chosen)
+    seen = {}
+    monkeypatch.setattr(m, "_train_ddp_xla", lambda cfg: seen.update(xla=cfg.device))
+    monkeypatch.setattr(
+        m, "_train_ddp_native", lambda cfg: seen.update(native=cfg.device)
+    )
+    m.train_ddp(m.DDPConfig.from_dict({}))
+    assert seen == {path: chosen}  # the path sees the resolved device, never "auto"
+
+
+def test_train_ddp_auto_to_xla_rejects_native_pg_backend(monkeypatch):
+    m = _mod()
+    import examples.use_cases._device as dev
+
+    monkeypatch.setattr(dev, "auto_backend", lambda: "xla")
+    monkeypatch.setattr(m, "_train_ddp_xla", lambda cfg: pytest.fail("ran XLA DDP"))
+    with pytest.raises(ValueError, match="conflicts"):
+        m.train_ddp(m.DDPConfig.from_dict({"pg_backend": "gloo"}))
 
 
 def test_main_env_knobs(monkeypatch):
@@ -117,7 +153,7 @@ def test_main_env_knobs(monkeypatch):
     assert seen["max_train_samples"] == 64
 
 
-def test_main_without_env_keeps_xla(monkeypatch):
+def test_main_without_env_defaults_to_auto(monkeypatch):
     m = _mod()
     seen = {}
     monkeypatch.setattr(m, "run", lambda cfg: seen.update(cfg) or {})
@@ -135,7 +171,7 @@ def test_main_without_env_keeps_xla(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     m.main()
     assert seen == {}
-    assert m.DDPConfig.from_dict(seen).device == "xla"
+    assert m.DDPConfig.from_dict(seen).device == "auto"
 
 
 def test_params_checksum_on_cpu():

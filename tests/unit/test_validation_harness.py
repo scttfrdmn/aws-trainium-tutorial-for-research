@@ -22,15 +22,28 @@ from validation.provenance import (
 
 
 def test_registry_nonempty_and_unique_keys():
-    """The registry must have entries and unique keys (the harness indexes by key)."""
+    """The registry must have entries and unique keys across every set (the harness indexes by key)."""
     assert registry.EXAMPLES, "registry should declare at least one example"
-    keys = [e.key for e in registry.EXAMPLES]
+    keys = [
+        e.key
+        for e in (
+            *registry.EXAMPLES,
+            *registry.TORCHNEURON_EXTRAS,
+            *registry.XLA_EXAMPLES,
+            *registry.TORCHRUN_EXAMPLES,
+        )
+    ]
     assert len(keys) == len(set(keys)), f"duplicate registry keys: {keys}"
 
 
 @pytest.mark.parametrize(
     "example",
-    [*registry.EXAMPLES, *registry.TORCHRUN_EXAMPLES, *registry.TORCHNEURON_EXAMPLES],
+    [
+        *registry.EXAMPLES,
+        *registry.TORCHNEURON_EXTRAS,
+        *registry.XLA_EXAMPLES,
+        *registry.TORCHRUN_EXAMPLES,
+    ],
     ids=lambda e: e.key,
 )
 def test_registered_module_imports_and_has_entrypoint(example):
@@ -43,7 +56,11 @@ def test_registered_module_imports_and_has_entrypoint(example):
     assert callable(entry), f"{example.module}.{example.entrypoint} is not callable"
 
 
-@pytest.mark.parametrize("example", registry.EXAMPLES, ids=lambda e: e.key)
+@pytest.mark.parametrize(
+    "example",
+    [*registry.EXAMPLES, *registry.TORCHNEURON_EXTRAS, *registry.XLA_EXAMPLES],
+    ids=lambda e: e.key,
+)
 def test_thresholds_are_sane(example):
     """Thresholds must be present and within a plausible range (catches typos like 75 vs 0.75)."""
     assert example.thresholds, f"{example.key} declares no thresholds"
@@ -107,20 +124,20 @@ def test_render_status_groups_by_instance(tmp_path: Path, monkeypatch):
     ex = registry.EXAMPLES[0]  # a real registered example (its module path)
     results_dir = tmp_path / "results"
     results_dir.mkdir()
-    for inst in ("trn1.2xlarge", "trn2.48xlarge"):
-        ValidationResult(example=ex.module, status="passed", instance_type=inst).write(
-            results_dir
-        )
+    for inst in ("trn2.3xlarge", "trn2.48xlarge"):
+        ValidationResult(
+            example=ex.module, variant=ex.key, status="passed", instance_type=inst
+        ).write(results_dir)
 
     monkeypatch.setattr(render_status, "RESULTS_DIR", results_dir)
     loaded = render_status._load_results()
-    assert len(loaded[ex.module]) == 2  # both instances grouped under the one example
-    assert render_status._passed_on_any(loaded[ex.module])
+    assert len(loaded[ex.key]) == 2  # both instances grouped under the one example
+    assert render_status._passed_on_any(loaded[ex.key])
 
     out = render_status.render(clock="2026-08-18T00:00:00Z")
     # Two data rows for this example (one per instance), and the multi-instance note is present.
     assert out.count(f"| `{ex.key}` |") == 2
-    assert "trn1.2xlarge" in out and "trn2.48xlarge" in out
+    assert "trn2.3xlarge" in out and "trn2.48xlarge" in out
     assert "more than one instance" in out
 
 
@@ -169,36 +186,48 @@ def test_build_plan_image_id_override():
     "kwargs",
     [
         {},
-        {"venv": "/root/xla29"},
+        {"backend": "xla"},
+        {"venv": "/root/xla29", "backend": "xla"},
         {
             "venv": "/root/xla 29",  # a space must survive quoting
             "create_venv": True,
             "venv_packages": "torch-neuronx==2.9.0.2.15.32035 neuronx-cc==2.28.7631.0",
+            "backend": "xla",
         },
+        {"venv": "/root/tn", "create_venv": True},
     ],
-    ids=["glob", "venv", "create-venv"],
+    ids=[
+        "neuron-glob",
+        "xla-glob",
+        "xla-venv",
+        "xla-create-venv",
+        "neuron-create-venv",
+    ],
 )
 def test_bootstrap_prefix_guards_stack_and_is_valid_bash(kwargs):
-    """Every bootstrap variant must be valid bash and must run the XLA-stack guard before the harness,
-    so a DLAMI whose venv is TorchNeuron/vLLM (not torch-neuronx 2.9) stops instead of mis-validating."""
+    """Every bootstrap variant must be valid bash and must run its backend's stack guard before the
+    harness, so a venv for the other stack (or vLLM's) stops instead of mis-validating."""
     import shutil
     import subprocess
 
     from validation.launcher import _awscli_user_data
-    from validation.run_on_hardware import _XLA_STACK_GUARD, _bootstrap_prefix
+    from validation.run_on_hardware import _STACK_GUARDS, _bootstrap_prefix
 
+    backend = kwargs.get("backend", "neuron")
+    other = "xla" if backend == "neuron" else "neuron"
     prefix = _bootstrap_prefix("https://github.com/o/r", "main", **kwargs)
-    assert _XLA_STACK_GUARD in prefix
-    assert prefix.index(_XLA_STACK_GUARD) < prefix.index("git clone")
+    assert _STACK_GUARDS[backend] in prefix and _STACK_GUARDS[other] not in prefix
+    assert prefix.index(_STACK_GUARDS[backend]) < prefix.index("git clone")
     if kwargs.get("create_venv"):
-        assert (
-            "python3 -m venv" in prefix and "torch-neuronx==2.9.0.2.15.32035" in prefix
-        )
+        assert "python3 -m venv" in prefix
         assert "download.pytorch.org/whl/cpu" in prefix  # avoid CUDA torch wheels
+        expected = kwargs.get("venv_packages", "torch-neuronx==2.14.*").split()[0]
+        assert expected in prefix
     if kwargs.get("venv"):
-        assert (
-            "aws_neuronx_venv_pytorch*" not in prefix
-        )  # explicit venv replaces the glob
+        assert "/opt/aws_neuronx_venv_" not in prefix  # explicit venv replaces the glob
+    else:
+        glob = "torch_neuronx_*" if backend == "neuron" else "pytorch*"
+        assert f"/opt/aws_neuronx_venv_{glob}" in prefix
     bash = shutil.which("bash")
     if not bash:  # pragma: no cover
         pytest.skip("bash not available")
@@ -222,8 +251,10 @@ def test_run_local_uploads_logs_from_exit_trap(capsys):
             "trn1.2xlarge",
             "--region",
             "us-east-2",
+            "--backend",
+            "xla",
             "--example",
-            "ner_biomedical",
+            "ner_biomedical_xla",
             "--launcher",
             "awscli",
             "--image-id",
@@ -239,7 +270,7 @@ def test_run_local_uploads_logs_from_exit_trap(capsys):
     out = capsys.readouterr().out
     assert rc == 0 and "DRY RUN" in out
     assert "trap " in out and "EXIT" in out
-    assert "s3://bucket/run/logs/ner_biomedical-run.log" in out
+    assert "s3://bucket/run/logs/ner_biomedical_xla-run.log" in out
 
 
 def test_run_in_instance_isolates_each_example(monkeypatch):
@@ -368,34 +399,35 @@ def test_build_plan_capacity_block():
     assert "--capacity-reservation-specification" not in spot.command
 
 
-def test_torchneuron_variant_kept_apart_from_xla(tmp_path, monkeypatch):
-    """A TorchNeuron run of the NER module must not overwrite (or count as) the XLA NER result."""
+def test_xla_entry_kept_apart_from_default(tmp_path, monkeypatch):
+    """An XLA run of the NER module must not overwrite (or count as) the default TorchNeuron run."""
     from validation import render_status
 
-    xla = registry.get("ner_biomedical")
-    tn = registry.get("ner_biomedical_torchneuron")
-    assert tn is not None and tn.module == xla.module
-    assert tn not in registry.EXAMPLES  # not part of --all / coverage
+    tn = registry.get("ner_biomedical")
+    xla = registry.get("ner_biomedical_xla")
+    assert xla is not None and xla.module == tn.module
+    assert xla not in registry.EXAMPLES  # not part of --all / the main coverage line
     d = tmp_path / "results"
     d.mkdir()
     a = ValidationResult(
-        example=xla.module, status="failed", instance_type="trn2.3xlarge"
+        example=xla.module,
+        status="passed",
+        instance_type="trn1.2xlarge",
+        variant=xla.key,
+        metrics={"eval_f1": 0.8},
     )
     b = ValidationResult(
-        example=tn.module,
-        status="passed",
-        instance_type="trn2.3xlarge",
-        variant=tn.key,
-        metrics={"eval_f1": 0.8},
+        example=tn.module, status="failed", instance_type="trn1.2xlarge", variant=tn.key
     )
     assert a.write(d) != b.write(d)
     monkeypatch.setattr(render_status, "RESULTS_DIR", d)
     out = render_status.render()
     assert (
-        "Coverage: 0/" in out
-    )  # the passing TorchNeuron row does not count toward XLA coverage
-    assert "| `ner_biomedical_torchneuron` | ✅ passed | trn2.3xlarge" in out
-    assert "| `ner_biomedical` | ❌ failed | trn2.3xlarge" in out
+        "**Coverage: 0/" in out
+    )  # the passing XLA row doesn't count toward the default
+    assert "**XLA coverage: 1/" in out
+    assert "| `ner_biomedical_xla` | ✅ passed | trn1.2xlarge" in out
+    assert "| `ner_biomedical` | ❌ failed | trn1.2xlarge" in out
 
 
 def test_capture_environment_is_offline_safe():

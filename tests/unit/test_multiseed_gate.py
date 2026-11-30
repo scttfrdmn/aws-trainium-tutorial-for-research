@@ -26,13 +26,12 @@ _AB = "antibody_affinity_slm"
 def _write(results_dir: Path, ex, vals: list[float], *, seeded: bool = True) -> None:
     """Write one artifact per value; each seed's own status uses the per-run threshold."""
     mk, minimum = next(iter(ex.thresholds.items()))
-    variant = ex.key if ex in registry.TORCHNEURON_EXAMPLES else None
     for seed, v in enumerate(vals, start=1):
         ValidationResult(
             example=ex.module,
             status="passed" if v >= minimum else "failed",
             instance_type="trn2.3xlarge",
-            variant=variant,
+            variant=ex.key,
             seed=seed if seeded else None,
             wall_clock_s=100.0,
             metrics={mk: v},
@@ -55,14 +54,18 @@ def results(tmp_path: Path, monkeypatch) -> Path:
 
 
 def test_antibody_registry_entries_are_mean_gated():
-    """Both the XLA entry and its TorchNeuron variant use a 5-seed mean gate at 0.40."""
-    for key in (_AB, f"{_AB}_torchneuron"):
+    """The default entry, its bf16 extra and its XLA entry all use a 5-seed mean gate at 0.40."""
+    for key in (_AB, f"{_AB}_bf16", f"{_AB}_xla"):
         ex = registry.get(key)
         assert ex.default_seeds == (1, 2, 3, 4, 5) and ex.gate == "mean"
         assert ex.thresholds == {"spearman": 0.40}
     assert all(
         e.gate == "each" and e.default_seeds == ()
-        for e in (*registry.EXAMPLES, *registry.TORCHNEURON_EXAMPLES)
+        for e in (
+            *registry.EXAMPLES,
+            *registry.TORCHNEURON_EXTRAS,
+            *registry.XLA_EXAMPLES,
+        )
         if not e.key.startswith(_AB)
     )
     with pytest.raises(ValueError):
@@ -117,12 +120,14 @@ def test_insufficient_seeds_never_pass(results: Path):
     assert "**Coverage: 0/" in out
 
 
-def test_torchneuron_variant_mean_gate(results: Path):
-    """The TorchNeuron variant renders under the same mean gate in its own section."""
-    ex = registry.get(f"{_AB}_torchneuron")
+def test_xla_entry_mean_gate(results: Path):
+    """The XLA entry renders under the same mean gate in its own section, outside coverage."""
+    ex = registry.get(f"{_AB}_xla")
     _write(results, ex, [0.33, 0.35, 0.36, 0.37, 0.34])
-    (row,) = _rows(render_status.render(), ex.key)
+    out = render_status.render()
+    (row,) = _rows(out, ex.key)
     assert "❌ failed (mean)" in row and "(n=5, gate: mean)" in row
+    assert out.index("## PyTorch/XLA") < out.index(row)
 
 
 def test_each_gate_unchanged(results: Path):
@@ -143,11 +148,12 @@ def test_each_gate_unchanged(results: Path):
 def test_check_honors_mean_gate(results: Path, monkeypatch, capsys):
     """--check reports the mean-gated example unvalidated until its mean gate passes."""
     ab = registry.get(_AB)
-    # Make every other XLA example pass so --check's verdict hinges on the antibody entry.
+    # Make every other default example pass so --check's verdict hinges on the antibody entry.
     for ex in registry.EXAMPLES:
         if ex.key != _AB:
             ValidationResult(
                 example=ex.module,
+                variant=ex.key,
                 status="passed",
                 instance_type="trn2.3xlarge",
                 metrics=dict(ex.thresholds),

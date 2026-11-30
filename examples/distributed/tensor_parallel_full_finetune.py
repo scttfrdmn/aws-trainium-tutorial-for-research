@@ -39,7 +39,8 @@ neuronx-cc). TP=2 shards weights across the two cores, but activations + the fp3
 state in the update step keep the peak near — and, for these models, over — that ceiling.
 
 > **HARDWARE-ONLY.** Like the Qwen3 example, this needs optimum-neuron + the Neuron runtime; there is
-> no CPU path. Off-Neuron (or un-launched) it prints the launch commands and exits cleanly.
+> no CPU path. optimum-neuron runs on PyTorch/XLA, so it needs an XLA venv, not the TorchNeuron one.
+> Off-Neuron, in the TorchNeuron venv, or un-launched it prints the launch commands and exits cleanly.
 
 ## Install (use the pinned [training] extra — this matters)
 
@@ -86,6 +87,7 @@ from typing import Any
 from examples.use_cases.qwen3_lora_finetune import (  # noqa: E402
     DEFAULT_DATASET,
     DEFAULT_MODEL_ID,
+    STACK_NOTE,
     _neuron_available,
     build_dataset,
 )
@@ -355,7 +357,7 @@ def run(config: dict | None = None) -> dict[str, float]:
     """Harness entrypoint. Hardware-only; explains the two-way launch when off-Neuron or un-launched."""
     hint = (
         "This is a HARDWARE-ONLY tensor-parallel example (needs optimum-neuron on a Trainium "
-        "instance). Run it BOTH ways to see the lesson:\n"
+        f"instance). {STACK_NOTE} Run it BOTH ways to see the lesson:\n"
         "    # 1 core — EXPECTED TO OOM (the lesson):\n"
         "    NEURON_RT_NUM_CORES=1 torchrun --nproc_per_node=1 "
         "examples/distributed/tensor_parallel_full_finetune.py --tensor_parallel_size 1\n"

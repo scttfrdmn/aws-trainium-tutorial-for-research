@@ -2,16 +2,20 @@
 
 Two ways to run PyTorch on Trainium are supported:
 
-* ``device="xla"`` -- **the default, documented path**: PyTorch/XLA (``torch_xla``). Tensors live
-  on ``xm.xla_device()``, the optimizer steps through ``xm.optimizer_step`` and ``xm.mark_step``
-  cuts the lazy graph, and ``MpDeviceLoader`` feeds batches. Runs on Trn1 and Trn2.
-* ``device="neuron"`` -- **opt-in, beta**: TorchNeuron (torch-neuronx 2.13+), AWS's native PyTorch
-  backend, Trn2/Trn3 only. Trainium is an ordinary eager device named ``"neuron"``; optionally
-  wrap the model in ``torch.compile(backend="neuron")``, and get bf16 from ``torch.autocast``.
+* ``device="neuron"`` -- **the default path**: TorchNeuron (torch-neuronx 2.13+), AWS's native
+  PyTorch backend (public beta as of Neuron 2.33), Trn2/Trn3 only. Trainium is an ordinary eager
+  device named ``"neuron"``; optionally wrap the model in ``torch.compile(backend="neuron")``, and
+  get bf16 from ``torch.autocast``.
+* ``device="xla"`` -- **optional**: PyTorch/XLA (``torch_xla``, torch-neuronx 2.9), the only option
+  on Trn1 and what libraries such as optimum-neuron need. Tensors live on ``xm.xla_device()``, the
+  optimizer steps through ``xm.optimizer_step`` and ``xm.mark_step`` cuts the lazy graph, and
+  ``MpDeviceLoader`` feeds batches.
 
-``"cpu"``/``"cuda"`` also work (laptop smoke tests). Every helper takes the resolved ``backend``
-string so the example code reads the same on all of them. torch is imported lazily so the
-examples stay importable (for registry listing) without torch installed.
+``device="auto"`` (every example's default) picks TorchNeuron if it is available, else PyTorch/XLA,
+else CPU, and prints one line saying which. ``"cpu"``/``"cuda"`` also work (laptop smoke tests).
+Every helper takes the resolved ``backend`` string so the example code reads the same on all of
+them. torch is imported lazily so the examples stay importable (for registry listing) without torch
+installed.
 """
 
 from __future__ import annotations
@@ -19,14 +23,39 @@ from __future__ import annotations
 import contextlib
 
 
+def torchneuron_available() -> bool:
+    """True if TorchNeuron is installed and sees a Trainium device (Trn2/Trn3)."""
+    import torch
+
+    # TorchNeuron autoloads on `import torch`; Trainium is then a device named "neuron".
+    neuron = getattr(torch, "neuron", None)
+    return neuron is not None and neuron.is_available()
+
+
+def auto_backend() -> str:
+    """The backend ``device="auto"`` picks: ``"neuron"``, else ``"xla"``, else ``"cpu"``."""
+    if torchneuron_available():
+        return "neuron"
+    try:
+        import torch_xla.core.xla_model  # noqa: F401
+    except ImportError:
+        return "cpu"
+    return "xla"
+
+
 def resolve_device(requested: str):
     """Return ``(torch.device, backend)`` for the requested backend, falling back to CPU.
 
-    ``backend`` is one of ``"xla"``, ``"neuron"``, ``"cuda"``, ``"cpu"`` -- what actually ran,
-    so a laptop asking for ``"xla"`` gets ``"cpu"`` (with a warning) and still completes.
+    ``backend`` is one of ``"neuron"``, ``"xla"``, ``"cuda"``, ``"cpu"`` -- what actually ran,
+    so a laptop asking for ``"neuron"`` gets ``"cpu"`` (with a warning) and still completes.
+    ``"auto"`` resolves through :func:`auto_backend` and logs the choice.
     """
     import torch
 
+    if requested == "auto":
+        requested = auto_backend()
+        why = " (no TorchNeuron or torch_xla; not a hardware run)"
+        print(f"[device] device=auto -> {requested}{why if requested == 'cpu' else ''}")
     if requested == "xla":
         try:
             import torch_xla.core.xla_model as xm
@@ -38,9 +67,7 @@ def resolve_device(requested: str):
             )
             return torch.device("cpu"), "cpu"
     if requested == "neuron":
-        # TorchNeuron autoloads on `import torch`; Trainium is then a device named "neuron".
-        neuron = getattr(torch, "neuron", None)
-        if neuron is not None and neuron.is_available():
+        if torchneuron_available():
             return torch.device("neuron"), "neuron"
         print("⚠️  TorchNeuron not available; falling back to CPU (not a hardware run).")
         return torch.device("cpu"), "cpu"

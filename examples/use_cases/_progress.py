@@ -1,8 +1,9 @@
 """Periodic step-progress logging for long Trainium training loops.
 
-Why this exists (a real teaching concern): on Trainium the **first step compiles the graph** and can
-take seconds-to-minutes on a cold cache, and a loop that only prints once per epoch looks *hung* to a
-learner watching the console. This helper:
+Why this exists (a real teaching concern): on Trainium the **first step compiles** and can take
+seconds-to-minutes on a cold cache -- PyTorch/XLA compiles the whole step graph, TorchNeuron eager
+compiles each new op/shape on first use -- and a loop that only prints once per epoch looks *hung*
+to a learner watching the console. This helper:
 
   * announces up front that the first step is compiling (expected, not a hang), and
   * prints periodic ``step k/N  loss=…  (rate, elapsed)`` lines so progress is visible.
@@ -30,11 +31,17 @@ class StepProgress:
         self._announced_first = False
 
     def announce(self) -> None:
-        """Print the one-time 'first step is compiling, be patient' heads-up (XLA only)."""
+        """Print the one-time 'first step is compiling, be patient' heads-up (Trainium only)."""
         if self.backend == "xla":
             print(
                 f"   ⏳ {self.label}: the first step compiles the graph (cold cache: "
                 f"seconds-to-minutes) — this is expected, NOT a hang. Later steps reuse it."
+            )
+        elif self.backend == "neuron":
+            print(
+                f"   ⏳ {self.label}: TorchNeuron compiles each new op/shape on first use, so the "
+                f"first step is slow (seconds-to-minutes) — this is expected, NOT a hang. Later "
+                f"steps with the same shapes reuse the compiled kernels."
             )
 
     def step(self, idx: int, loss_tensor=None) -> None:

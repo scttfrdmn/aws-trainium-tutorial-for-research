@@ -15,6 +15,10 @@ It closely follows the public optimum-neuron Qwen3 example and tutorial:
 > `NeuronModelForCausalLM`, the `trn_config` tensor-parallel loader, and `NeuronSFTTrainer` are
 > Trainium-specific and import the Neuron runtime. On a non-Neuron box this script explains how to
 > launch and exits cleanly — it does not pretend to run.
+>
+> **PyTorch/XLA only.** Unlike the tutorial's default TorchNeuron path, optimum-neuron runs on
+> PyTorch/XLA (`torch_xla`), so this example needs an XLA venv and does not run in the TorchNeuron
+> venv; it says so and exits there too.
 
 ## Install (use the pinned [training] extra — this matters)
 
@@ -65,10 +69,24 @@ DEFAULT_DATASET = (
 
 
 def _neuron_available() -> bool:
-    """True only if the optimum-neuron training stack is importable (i.e. on a Neuron box)."""
+    """True only if the optimum-neuron training stack is importable (i.e. on a Neuron box).
+
+    optimum-neuron runs on PyTorch/XLA, so torch_xla is required too: a TorchNeuron venv (which
+    also has torch_neuronx, but no torch_xla) can't run this example.
+    """
     from importlib.util import find_spec
 
-    return find_spec("optimum") is not None and find_spec("torch_neuronx") is not None
+    return all(
+        find_spec(name) is not None
+        for name in ("optimum", "torch_neuronx", "torch_xla")
+    )
+
+
+# Shared with tensor_parallel_full_finetune.py: why the example declined to run.
+STACK_NOTE = (
+    "It uses optimum-neuron, which needs the PyTorch/XLA stack (torch-neuronx 2.9 or the older "
+    "version optimum-neuron pins, with torch_xla) and does not run in the TorchNeuron venv."
+)
 
 
 def build_dataset(tokenizer, dataset_id: str):
@@ -248,7 +266,7 @@ def run(config: dict | None = None) -> dict[str, float]:
     if not _neuron_available():
         print(
             "Qwen3 LoRA fine-tune is a HARDWARE-ONLY example (needs optimum-neuron on a Trainium "
-            "instance — no CPU path).\nLaunch on a Neuron instance with torchrun:\n"
+            f"instance — no CPU path). {STACK_NOTE}\nLaunch on a Neuron instance with torchrun:\n"
             "    torchrun --nproc_per_node=2 examples/use_cases/qwen3_lora_finetune.py "
             "--model_id Qwen/Qwen3-1.7B --tensor_parallel_size 2"
         )

@@ -23,16 +23,17 @@ It runs three ways:
     data-dependent op (`.nonzero()`) breaks the graph where `torch.where` does not (via
     `torch._dynamo.explain`). These are torch.compile analogues of the XLA mechanisms — related
     lessons, not the identical machinery.
-  * **On a Neuron instance (the lead path):** `--device xla` uses PyTorch/XLA to count real
-    Neuron compilations and read real `aten::` fallback counters.
-  * **TorchNeuron (beta, opt-in):** `--device neuron` uses the native `"neuron"` device and
-    `torch.compile(backend="neuron")` when TorchNeuron is installed (Trn2/Trn3), else falls back
-    to CPU with a warning. Not hardware-verified by this walkthrough.
+  * **On Trainium, the default path (`--device neuron`):** TorchNeuron, AWS's native PyTorch
+    backend (Trn2/Trn3; public beta as of Neuron 2.33). Uses the native `"neuron"` device and
+    `torch.compile(backend="neuron")` when TorchNeuron is installed, else falls back to CPU with a
+    warning. Not hardware-verified by this walkthrough.
+  * **On Trainium, optional (`--device xla`):** PyTorch/XLA (the only option on Trn1) counts real
+    Neuron compilations and reads real `aten::` fallback counters.
 
 Run:
     python examples/debugging/diagnose_common_failures.py                  # CPU walkthrough
-    python examples/debugging/diagnose_common_failures.py --device xla     # on Trainium
-    python examples/debugging/diagnose_common_failures.py --device neuron  # TorchNeuron (beta)
+    python examples/debugging/diagnose_common_failures.py --device neuron  # Trainium (TorchNeuron)
+    python examples/debugging/diagnose_common_failures.py --device xla     # Trainium (PyTorch/XLA)
 
 See docs/neuron_tools_and_debugging.md for the tools referenced here, and
 docs/trainium_development_best_practices.md for the underlying lessons.
@@ -434,10 +435,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--device",
-        choices=["cpu", "xla", "neuron"],
+        choices=["cpu", "neuron", "xla"],
         default="cpu",
-        help="cpu (default), xla (PyTorch/XLA on Trainium), "
-        "neuron (TorchNeuron, beta; falls back to CPU if absent).",
+        help="cpu (default; laptop walkthrough), neuron (Trainium via TorchNeuron, the "
+        "tutorial's default hardware path; falls back to CPU if absent), xla (optional "
+        "PyTorch/XLA mode, e.g. Trn1).",
     )
     p.add_argument(
         "--only",

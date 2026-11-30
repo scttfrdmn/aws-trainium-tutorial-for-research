@@ -11,8 +11,9 @@ Run it INSIDE a TorchNeuron environment on Trn2/Trn3, e.g. on the 2.33 multi-fra
     . /opt/aws_neuronx_venv_torch_neuronx_2_14_0/bin/activate
     python -m validation.torchneuron_smoke
 
-It is NOT a registered example: TorchNeuron isn't this tutorial's path, so it isn't counted in
-VALIDATED.md's coverage. torch is imported lazily so this module imports on a laptop.
+It is NOT a registered example: it checks the TorchNeuron stack itself (the tutorial's default
+path), not an example, so it isn't counted in VALIDATED.md's coverage. torch is imported lazily so
+this module imports on a laptop.
 """
 
 from __future__ import annotations
@@ -53,7 +54,9 @@ def run() -> dict[str, float]:
 
 def main(argv: list[str] | None = None) -> int:
     """Run the check and write a provenance artifact. Returns 0 on pass."""
-    result = capture_environment(ValidationResult(example=EXAMPLE, status="failed"))
+    result = capture_environment(
+        ValidationResult(example=EXAMPLE, status="failed", backend="neuron")
+    )
     start = time.time()
     try:
         result.metrics = run()

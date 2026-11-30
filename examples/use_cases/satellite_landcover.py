@@ -30,7 +30,8 @@ docs/novel_kernels_on_trainium.md, and choose_your_path.md.
 Note: data-parallel scaling (torchrun) improves wall-clock *throughput* but NOT per-core utilization.
 
 Harness contract: a module-level ``run(config) -> dict[str, float]`` returning ``eval_acc`` (the
-gated metric). Runs on CPU for a smoke test and on Trainium (XLA) for the real run.
+gated metric). Runs on CPU for a smoke test and on Trainium for the real run (TorchNeuron by
+default, PyTorch/XLA optional; the torchrun data-parallel path is XLA-only).
 
     # Laptop smoke test (CPU, few RODA patches — proves the code path; needs network + rasterio):
     CV_SMOKE=1 python examples/use_cases/satellite_landcover.py
@@ -96,9 +97,10 @@ WORLDCOVER_CLASSES = {
 class CVConfig:
     """Configuration for the land-cover CNN trained on RODA Sentinel-2 + WorldCover."""
 
-    # "xla" (Trainium, default) | "neuron" (TorchNeuron beta, Trn2/Trn3, opt-in; single-process
-    # only) | "cpu" | "cuda"
-    device: str = "xla"
+    # "auto" (default: TorchNeuron if available, else PyTorch/XLA, else CPU) | "neuron" (TorchNeuron,
+    # Trn2/Trn3; single-process only) | "xla" (PyTorch/XLA, Trn1/Trn2; also the torchrun data-parallel
+    # path) | "cpu" | "cuda". Under torchrun, "auto" means "xla" (see _requested_device).
+    device: str = "auto"
     # TorchNeuron only (device="neuron"): torch.compile(backend="neuron") + bf16 autocast.
     compile: bool = False
     autocast_bf16: bool = True
@@ -375,11 +377,40 @@ def _evaluate(model, loader, device, backend, fwd=None, amp=None) -> float:
     return correct / total if total else 0.0
 
 
-def run(config: dict | None = None) -> dict[str, float]:
+def _requested_device(device: str) -> str:
+    """The device to resolve, given torchrun or not. Pure (no torch import).
+
+    The torchrun data-parallel path (RANK in env) is PyTorch/XLA-only: there ``"auto"`` means
+    ``"xla"`` when torch_xla is importable, and ``"neuron"`` (or ``"auto"`` without torch_xla) is
+    an error, not a silent per-rank single-process run. Outside torchrun ``device`` is unchanged.
+    """
+    if "RANK" not in os.environ:
+        return device
+    if device == "neuron":
+        raise RuntimeError(
+            "satellite_landcover: device='neuron' (TorchNeuron) is single-process only; "
+            "the torchrun data-parallel path is XLA-only. Use device='xla' under torchrun."
+        )
+    if device == "auto":
+        from importlib.util import find_spec
+
+        if find_spec("torch_xla") is None:
+            raise RuntimeError(
+                "satellite_landcover: the torchrun data-parallel path needs the PyTorch/XLA stack "
+                "(torch_xla, torch-neuronx 2.9), which isn't importable here. Run single-process "
+                "(no torchrun) on TorchNeuron, or see examples/distributed/data_parallel_ner.py "
+                "for native (TorchNeuron) DDP."
+            )
+        return "xla"
+    return device
+
+
+def run(config: dict | None = None) -> dict[str, Any]:
     """Train the land-cover CNN on RODA data and return metrics (the harness entrypoint).
 
-    Single-process by default. If launched under torchrun (RANK in env) with device=xla, it runs
-    **data-parallel across NeuronCores** — the same workload, sharded, with gradient all-reduce.
+    Single-process by default. If launched under torchrun (RANK in env) with device=xla (or auto
+    with torch_xla installed), it runs **data-parallel across NeuronCores** — the same workload,
+    sharded, with gradient all-reduce.
 
         torchrun --nproc_per_node=2 examples/use_cases/satellite_landcover.py
     """
@@ -396,13 +427,9 @@ def run(config: dict | None = None) -> dict[str, float]:
     )
 
     cfg = CVConfig.from_dict(config)
-    if cfg.device == "neuron" and "RANK" in os.environ:
-        raise RuntimeError(
-            "satellite_landcover: device='neuron' (TorchNeuron, beta) is single-process only; "
-            "the torchrun data-parallel path is XLA-only. Use device='xla' under torchrun."
-        )
+    requested = _requested_device(cfg.device)
     _set_seed(cfg.seed)
-    device, backend = resolve_device(cfg.device)
+    device, backend = resolve_device(requested)
 
     distributed = backend == "xla" and "RANK" in os.environ
     world_size, rank = 1, 0
@@ -427,7 +454,7 @@ def run(config: dict | None = None) -> dict[str, float]:
     model = _build_model(len(label_names)).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.learning_rate)
     criterion = torch.nn.CrossEntropyLoss()
-    # Only device="neuron" (TorchNeuron, beta) changes fwd/amp; on XLA fwd is the model itself.
+    # Only the TorchNeuron backend changes fwd/amp; on XLA/CPU fwd is the model itself.
     fwd, amp = wrap_model(
         model, backend, compile=cfg.compile, autocast_bf16=cfg.autocast_bf16
     )
@@ -481,6 +508,7 @@ def run(config: dict | None = None) -> dict[str, float]:
         return {}
     acc = _evaluate(model, val_loader, device, backend, fwd, amp)
     metrics = {
+        "backend": backend,
         "eval_acc": float(acc),
         "num_classes": float(len(label_names)),
         "train_wall_s": round(time.time() - wall, 2),
@@ -494,8 +522,8 @@ def run(config: dict | None = None) -> dict[str, float]:
 def main() -> None:
     """CLI entrypoint; CV_SMOKE-style env enables a tiny CPU smoke run (still reads real RODA).
 
-    SATELLITE_DEVICE=neuron opts into TorchNeuron (beta, Trn2/Trn3, single-process only);
-    SATELLITE_COMPILE=1 adds torch.compile. Both apply on top of CV_SMOKE.
+    SATELLITE_DEVICE picks the backend (auto | neuron | xla | cpu | cuda; neuron is single-process
+    only); SATELLITE_COMPILE=1 adds torch.compile on TorchNeuron. Both apply on top of CV_SMOKE.
     """
     cfg: dict[str, Any] = {}
     if os.environ.get("CV_SMOKE") or os.environ.get("NER_SMOKE"):

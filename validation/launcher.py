@@ -82,14 +82,21 @@ def choose_launcher(instance_type: str, prefer: str = "auto") -> str:
 
 
 def resolve_neuron_dlami(
-    region: str, pytorch_version: str = "2.9", os_version: str = "ubuntu-24.04"
+    region: str,
+    pytorch_version: str = "2.9",
+    os_version: str = "ubuntu-24.04",
+    family: str | None = None,
 ) -> str | None:
     """Resolve the current Neuron DLAMI image id from SSM (None if unavailable).
 
-    The parameter path is versioned by PyTorch release, e.g. (verified us-west-2, June 2026):
+    The parameter path is versioned by DLAMI family; without ``family`` it's the PyTorch release,
+    e.g. (verified us-west-2, June 2026):
         /aws/service/neuron/dlami/pytorch-2.9/ubuntu-24.04/latest/image_id
+    ``family="multi-framework"`` is the DLAMI with the TorchNeuron venv (verified Neuron 2.33):
+        /aws/service/neuron/dlami/multi-framework/ubuntu-24.04/latest/image_id
     """
-    param = f"/aws/service/neuron/dlami/pytorch-{pytorch_version}/{os_version}/latest/image_id"
+    family = family or f"pytorch-{pytorch_version}"
+    param = f"/aws/service/neuron/dlami/{family}/{os_version}/latest/image_id"
     try:
         out = subprocess.run(
             [
@@ -130,6 +137,7 @@ def build_plan(
     image_id: str | None = None,
     availability_zone: str | None = None,
     capacity_reservation_id: str | None = None,
+    dlami_family: str = "pytorch-2.9",
 ) -> LaunchPlan:
     """Construct a LaunchPlan (no side effects beyond read-only AMI resolution).
 
@@ -139,9 +147,10 @@ def build_plan(
     write artifacts to S3 without SSH -- the retrieval mechanism for a self-terminating spot box.
     `image_id` pins a specific AMI (e.g. a private/pre-release Neuron image) instead of the public
     DLAMI resolved from SSM -- required to validate an SDK version before AWS publishes its DLAMI.
+    `dlami_family` picks that DLAMI (see resolve_neuron_dlami).
     """
     launcher = choose_launcher(instance_type, prefer)
-    ami = image_id or resolve_neuron_dlami(region)
+    ami = image_id or resolve_neuron_dlami(region, family=dlami_family)
 
     if launcher == "spawn":
         # spawn owns AMI selection, spot, and auto-terminate via its own flags. Flags verified
