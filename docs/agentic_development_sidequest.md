@@ -6,9 +6,9 @@
 > **What you'll get:** AWS's *official* agents + skills for Neuron development, installed into your
 > assistant — so the manual workflows this tutorial teaches get an AI accelerator.
 
-This is an **optional side-quest**, not part of the core 2.9/XLA path. It's here because much of this
-tutorial's audience is reading it *inside Claude Code right now*, and AWS ships tooling that plugs
-straight into that.
+This is an **optional side-quest**, not part of the core path (TorchNeuron by default, PyTorch/XLA
+optional). It's here because much of this tutorial's audience is reading it *inside Claude Code
+right now*, and AWS ships tooling that plugs straight into that.
 
 ---
 
@@ -54,7 +54,7 @@ agent accelerate the repetitive parts.
 | `neuron-nki-debugging`, `neuron-nki-debugger-agent` | Autonomously debug NKI **compilation errors** | [Neuron tools & debugging](neuron_tools_and_debugging.md) (symptom→tool table) |
 | `neuron-nki-profiling`, `neuron-nki-profile-analysis-agent` | Profile NKI kernels on hardware; find bottlenecks | the profiler/Neuron-Explorer section of [tools & debugging](neuron_tools_and_debugging.md) |
 | `neuron-nki-profile-querying` | Query Neuron Explorer profile data (parquet) via SQL / Python | same — turns a profile into queryable data |
-| `neuron-framework-autoport`, `neuron-framework-autoport-agent` | Port a GPU-compatible model to NeuronX Distributed Inference | the CUDA→Neuron migration chapter in the [full tutorial](main_tutorial_doc.md) |
+| `neuron-framework-autoport`, `neuron-framework-autoport-agent` | Port a GPU-compatible model to NeuronX Distributed Inference (whose APIs end on Trn2/Trn3 in Neuron 2.34; see [VERSION_MATRIX.md](../VERSION_MATRIX.md)) | the CUDA→Neuron migration chapter in the [full tutorial](main_tutorial_doc.md) |
 | `neuron-framework-autoport-vllm-neuron` | Port a GPU-compatible model to the vLLM Neuron serving path (added in Neuron 2.32) | the CUDA→Neuron migration chapter + the vLLM-on-Neuron serving notes in [VERSION_MATRIX.md](../VERSION_MATRIX.md) |
 | `neuron-framework-equivalence` | Verify functional equivalence between two model implementations | our recurring habit: *does the Neuron result match CPU/fp32?* (e.g. the [NER bf16→`nan` fix](../examples/use_cases/biomedical_ner.py)) |
 | `neuron-nki-docs` | Research NKI documentation / APIs on demand | replaces manual doc-diving |
@@ -75,9 +75,9 @@ agent accelerate the repetitive parts.
 
 - **Learning the fundamentals.** If you let the agent write your first kernel, you'll skip the mental
   model that tells you *why* a kernel is slow or wrong. Do the manual version once first.
-- **This tutorial's core examples.** The 2.9/XLA training examples here don't need it — they're
-  plain PyTorch/XLA. The agentic toolkit shines on **NKI** and **porting**, not on `xm.mark_step()`
-  training loops.
+- **This tutorial's core examples.** The training examples here don't need it — they're plain
+  PyTorch, eager on TorchNeuron by default (PyTorch/XLA optional). The agentic toolkit shines on
+  **NKI** and **porting**, not on ordinary training loops.
 
 ---
 

@@ -16,7 +16,7 @@ behind DistilBERT, TinyBERT, and the modern SLM wave.
 | Property | This example |
 |---|---|
 | Dense matmul, fixed shapes | teacher forward + student forward/backward are transformer matmuls at a fixed `max_length` + `drop_last` → compiles once |
-| bf16-stable | inherits `attn_implementation="eager"` from the teacher (HF v5 SDPA → `nan` on Neuron bf16) |
+| bf16-stable | inherits `attn_implementation="eager"` from the teacher (HF v5 SDPA → `nan` on the Neuron XLA bf16 path) |
 | Fills the array | unlike a small CNN, a transformer student keeps the 128×128 systolic array busy (see the [utilization spike](cv_utilization_spike.py)) |
 
 ## The distillation loss
@@ -39,11 +39,17 @@ loss = α · CE(student_logits, hard_labels)          # ordinary supervised term
 # Laptop smoke test (CPU, tiny subset — proves the code path; near-zero F1 expected):
 DISTILL_SMOKE=1 python examples/use_cases/distill_ner_slm.py
 
-# On a Trainium instance (real run — fine-tunes the teacher, then distills):
+# On a Trainium instance (real run — fine-tunes the teacher, then distills). device=auto picks
+# TorchNeuron on Trn2/Trn3 and PyTorch/XLA on Trn1, and prints which:
 python examples/use_cases/distill_ner_slm.py
+
+# Optional: force the PyTorch/XLA path (XLA venv):
+DISTILL_DEVICE=xla python examples/use_cases/distill_ner_slm.py
 ```
 
-> **Opt-in, beta:** a TorchNeuron backend also exists (`device="neuron"` / `DISTILL_DEVICE=neuron`; Trn2/Trn3 only; not validated on hardware yet). The XLA path above is the default.
+`DISTILL_COMPILE=1` wraps teacher and student in `torch.compile(backend="neuron")` on TorchNeuron;
+the validated TorchNeuron run was eager (the default). On XLA each step is one
+`xm.optimizer_step()` / `xm.mark_step()`; on TorchNeuron it's a plain `optimizer.step()`.
 
 The teacher is fine-tuned inline so the example is self-contained; point `teacher_ckpt` at a saved
 teacher to skip that and distill directly.
@@ -54,7 +60,10 @@ teacher to skip that and distill directly.
 
 ## Prerequisites
 
-- A Neuron instance (`trn1.2xlarge`) or any CPU box for the smoke run.
+- **Default path:** a Trn2 instance (`trn2.3xlarge`) with the DLAMI's TorchNeuron venv. Trn2 usually
+  needs an EC2 Capacity Block; see [Using Trn2](../../docs/quick-start.md#using-trn2).
+- **Optional XLA path:** a `trn1.2xlarge` with the PyTorch 2.9 / XLA venv.
+- Or any CPU box for the smoke run.
 - `pip install transformers datasets` (the Neuron stack comes from the DLAMI).
 
 ## What "good" looks like
@@ -72,14 +81,28 @@ example) is NER-specific.
 
 ## Status
 
+### TorchNeuron (default path)
+
+✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager, the
+harness config: 2000 train / 600 eval sentences, 2 teacher + 3 distillation epochs): student eval_f1
+**0.5875** (gate: ≥ 0.55), 198 s wall-clock for the harness run. The same config on PyTorch/XLA on
+the same instance type gave 0.5732 in 1273 s.
+
+### Optional: PyTorch/XLA
+
 ✅ **Hardware-validated on trn1.2xlarge** (Neuron 2.30, torch 2.9.1): teacher eval_f1 **0.8023**,
 distilled student eval_f1 **0.5732** — **71.4% of the teacher's F1 at 3.8× fewer parameters**.
+Re-validated on Neuron 2.33.38 on `trn1.2xlarge` and `trn2.3xlarge` (student F1 0.5732 on both).
 
-Two lessons surfaced *because* we ran it on hardware (and are now baked into the code):
+Two lessons surfaced *because* we ran it on hardware (XLA path; both are now baked into the code
+that both backends run):
 - **A from-scratch student under-learns** in a short run (we measured student_f1≈0.24). Real
   distillation initializes the student from **pretrained** weights (`prajjwal1/bert-small`); that
   alone lifted it to 0.57. The from-scratch baseline is still available via
   `student_from_pretrained=None`.
 - **Don't select real tokens with boolean mask indexing** in the loss — `logits[labels != -100]`
   has a data-dependent shape that **recompiles the XLA graph every step** (we watched the compile
-  count climb). The loss now computes a dense masked KL (static shape, compiles once).
+  count climb). The loss now computes a dense masked KL (static shape, compiles once). We didn't
+  re-measure the old loss on TorchNeuron, but a changing shape costs there too: eager mode compiles
+  each op per new shape, and under `torch.compile` a data-dependent shape is a graph break or
+  recompile.

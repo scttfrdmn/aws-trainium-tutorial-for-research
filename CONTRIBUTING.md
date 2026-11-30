@@ -32,9 +32,12 @@ We welcome several types of contributions:
 
 2. **Install in development mode** (uv recommended):
    ```bash
-   make install-dev      # uv venv + uv pip install -e ".[dev,...]" + pre-commit install
-   make install-neuron   # only on a Neuron instance/DLAMI
+   make install-dev          # uv venv + uv pip install -e ".[dev,...]" + pre-commit install
+   make install-neuron       # only on a Neuron instance: TorchNeuron, the default path (Trn2/Trn3)
+   make install-neuron-xla   # ...or, in its own venv, the optional PyTorch/XLA stack (Trn1, optimum-neuron)
    ```
+   On a Neuron DLAMI you can activate its bundled venv instead (TorchNeuron on the 2.33
+   multi-framework DLAMI: `/opt/aws_neuronx_venv_torch_neuronx_2_14_0`).
 
 3. **Run the checks**:
    ```bash
@@ -75,13 +78,23 @@ the tree.
 ### Cost Considerations
 
 - Always include cost estimates in examples
-- Use spot instances by default
+- Use spot instances by default (Trn2 spot never had capacity in our tests; use an EC2 Capacity Block there)
 - Include auto-termination mechanisms
 - Test cost tracking functionality
 
 ## 🔬 Adding New Domain Examples
 
 We especially welcome examples from new research domains. Follow `examples/use_cases/biomedical_ner.py` as the template (real data, `run(config)` entrypoint, harness-validatable).
+
+- **Default to `device="auto"`**: TorchNeuron if available, else PyTorch/XLA, else CPU, using the
+  shared helpers in `examples/use_cases/_device.py`. TorchNeuron is the tutorial's default path.
+- **Return `"backend"` from `run()`**: the backend that actually ran. The harness records it and fails
+  a full run whose backend doesn't match its registry entry (e.g. a silent CPU fallback).
+- **Keep PyTorch/XLA working where feasible** (`device="xla"`). It's the only path on Trn1. If your
+  example needs XLA (e.g. it uses optimum-neuron), say so in its docs and check for the XLA stack at
+  startup.
+- **Register it** in `EXAMPLES` in `validation/registry.py`, under a plain key (the TorchNeuron entry);
+  the registry derives its `<key>_xla` entry automatically (see [`validation/README.md`](validation/README.md)).
 
 ## 🧪 Testing Guidelines
 

@@ -1,7 +1,8 @@
 # Neuron Tools, Debugging, Tracing & the Simulator
 
-> **Assumed knowledge:** you can run a PyTorch/XLA training script on Trainium (see the
-> [NER example](../examples/use_cases/biomedical_ner.py)). No prior Neuron-tooling experience.
+> **Assumed knowledge:** you can run a PyTorch training script on Trainium, on TorchNeuron (the
+> default path) or PyTorch/XLA (optional; see the [NER example](../examples/use_cases/biomedical_ner.py)).
+> No prior Neuron-tooling experience.
 > **What you'll be able to do:** name each Neuron tool, know what it inspects, and — given a symptom
 > (`nan`, slow training, won't compile, OOM) — reach for the right one.
 
@@ -14,7 +15,15 @@ public docs are thin, this chapter says so rather than inventing behavior.
 > "check `--help` on your DLAMI." Primary sources:
 > [Neuron tools docs](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/tools/index.html),
 > [dev-tools release notes](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/release-notes/components/dev-tools.html),
+> [TorchNeuron troubleshooting](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/troubleshooting.html),
 > [PyTorch/XLA](https://github.com/pytorch/xla).
+>
+> **Two PyTorch paths.** The system tools (`neuron-ls`, `neuron-top`, `neuron-monitor`) and NKI
+> simulation don't depend on which path you use, and Neuron Explorer profiles the device rather than
+> the framework (this tutorial hasn't profiled a TorchNeuron run with it yet). The framework-level
+> tools differ: TorchNeuron uses stock PyTorch's `TORCH_LOGS` and `torch._dynamo`
+> counters; PyTorch/XLA has its own profiler and `metrics_report()`. XLA-only material sits under
+> **"Optional: PyTorch/XLA"** labels.
 
 ---
 
@@ -26,7 +35,8 @@ public docs are thin, this chapter says so rather than inventing behavior.
 | `neuron-top` | system | Live, `top`-style per-core utilization. |
 | `neuron-monitor` | system | Machine-readable metrics stream (JSON → CloudWatch/dashboards). |
 | **Neuron Explorer** | profiling | The profiler/visualizer (timeline, memory, tensors). Supersedes `neuron-profile` in SDK 2.30. |
-| `torch_xla` profiler | framework | Op-level trace of your PyTorch/XLA graph. |
+| `TORCH_LOGS`, `torch._dynamo` counters | framework (TorchNeuron) | Recompiles and graph breaks under `torch.compile`. |
+| `torch_xla` profiler, `metrics_report()` | framework (XLA only) | Op-level trace of your PyTorch/XLA graph; CPU-fallback counters. |
 | **NKI simulation** | kernel dev | Run an NKI kernel on CPU to check *correctness* (not speed). |
 | compile cache + flags | compiler | Avoid recompiles; dump artifacts when compilation fails. |
 
@@ -83,6 +93,10 @@ recompilation. This is the primary "why is it slow?" tool. (The detailed user gu
 
 ## 5. Profile the framework graph: `torch_xla` profiler
 
+> **Optional: PyTorch/XLA only.** There's no `torch_xla` under TorchNeuron. There, the
+> framework-level signals are Dynamo's recompile and graph-break logs (§7, §8), and
+> `torch.neuron.synchronize()` brackets any timer you write yourself.
+
 A complementary, PyTorch-side view — what *your XLA graph* looks like and which ops are expensive,
 independent of the hardware profile:
 
@@ -124,43 +138,58 @@ fast?"* (Public coverage of the exact simulation entry points is uneven; see the
 Compilation is the #1 source of Trainium surprises (see the
 [Compilation chapter](main_tutorial_doc.md#compilation)).
 
-**Make repeat runs fast — persistent cache:**
+**On TorchNeuron (the default path), count recompiles the stock `torch.compile` way.** There's no
+`mark_step`. Eager mode compiles per op and per shape; under `torch.compile(backend="neuron")`, each
+new shape is a recompile:
 ```bash
-export NEURON_COMPILE_CACHE_URL=/home/ubuntu/neuron_cache   # or an s3:// path to share
+TORCH_LOGS=recompiles python train.py      # every recompile, with the guard that failed
+TORCH_LOGS=graph_breaks python train.py    # where Dynamo split the graph (see §8)
 ```
+Or count graphs in code with `torch._dynamo.utils.counters["stats"]["unique_graphs"]`. More than a
+handful for a fixed-shape training loop ⇒ you have a shape-stability problem (go fix shapes; see
+best-practices §1). The walkthrough's CPU mode demonstrates this with `backend="eager"`: fixed shapes
+give 1 graph, ragged shapes with `dynamic=False` give 4.
 
-**Pre-compile instead of compiling lazily during epoch 1:**
-```bash
-neuron_parallel_compile python train.py   # collect graphs, compile in parallel → warm cache
-python train.py                           # real run hits the cache
-```
+Measured on a `trn2.3xlarge` (TorchNeuron 2.14.3, Neuron 2.33) with
+`python -m validation.torchneuron_facts`:
+- Eager TorchNeuron **compiles per op and per shape**: first matmul call 55 s, repeat 0.0008 s, new
+  shape 1.3 s.
+- The `Compilation Successfully Completed` line **never appears**, so the XLA `grep` count below
+  doesn't apply.
+- `NEURON_COMPILE_CACHE_URL` had **no effect** (no files written), so the XLA cache recipes below
+  don't carry over.
 
 **When compilation *fails*, capture artifacts for a bug report** (these env vars are documented in
-public AWS Neuron repos):
+public AWS Neuron repos for `neuronx-cc`; this tutorial hasn't checked them under TorchNeuron):
 ```bash
 export NEURONX_DUMP_TO=./compiler_debug    # dumps IR/logs/artifacts the Neuron team asks for
 ```
 
-**Count your recompiles** — the fastest slow-training diagnosis:
-```bash
-grep -c "Compilation Successfully Completed" run.log
-```
-More than a handful for a fixed-shape training loop ⇒ you have a shape-stability problem (go fix
-shapes; see best-practices §1).
+> **Optional: PyTorch/XLA (Trn1, and libraries that need it).**
+>
+> **Make repeat runs fast — persistent cache:**
+> ```bash
+> export NEURON_COMPILE_CACHE_URL=/home/ubuntu/neuron_cache   # or an s3:// path to share
+> ```
+>
+> **Pre-compile instead of compiling lazily during epoch 1:**
+> ```bash
+> neuron_parallel_compile python train.py   # collect graphs, compile in parallel → warm cache
+> python train.py                           # real run hits the cache
+> ```
+>
+> **Count your recompiles** — the fastest slow-training diagnosis on XLA:
+> ```bash
+> grep -c "Compilation Successfully Completed" run.log
+> ```
+> More than a handful for a fixed-shape training loop ⇒ a shape-stability problem, as above.
+>
+> Some additional XLA-side flags (`XLA_IR_DEBUG`, `XLA_HLO_DEBUG`) exist; their exact accepted values
+> aren't all in the public docs.
 
-> **TorchNeuron (beta) note.** Everything above is the PyTorch/XLA path, which stays the lead path.
-> Under the opt-in TorchNeuron backend (`device="neuron"`, `torch.compile(backend="neuron")`,
-> Trn2/Trn3) there's no `mark_step`, and recompiles are tracked the stock `torch.compile` way:
-> `TORCH_LOGS=recompiles`, or count graphs with `torch._dynamo.utils.counters["stats"]["unique_graphs"]`.
-> The walkthrough's CPU mode demonstrates this with `backend="eager"`: fixed shapes give 1 graph,
-> ragged shapes with `dynamic=False` give 4. Measured on a `trn2.3xlarge` (TorchNeuron 2.14.3, Neuron 2.33) with `python -m validation.torchneuron_facts`: eager TorchNeuron **compiles per op and per
-> shape** (first matmul call 55 s, repeat 0.0008 s, new shape 1.3 s). The `Compilation Successfully
-> Completed` line **never appears**, so the `grep` count doesn't apply. `NEURON_COMPILE_CACHE_URL`
-> had **no effect**.
-
-> Some additional flags (`NEURON_CC_FLAGS` verbosity, `NEURON_RT_LOG_LEVEL`, `XLA_IR_DEBUG`,
-> `XLA_HLO_DEBUG`) exist; their exact accepted values aren't all in the public docs. Check
-> `neuronx-cc --help` on your DLAMI before relying on a specific flag.
+> Some compiler and runtime flags (`NEURON_CC_FLAGS` verbosity, `NEURON_RT_LOG_LEVEL`) exist; their
+> exact accepted values aren't all in the public docs. Check `neuronx-cc --help` on your DLAMI before
+> relying on a specific flag.
 
 ---
 
@@ -168,10 +197,13 @@ shapes; see best-practices §1).
 
 | Symptom | Reach for | What you're looking for |
 |---------|-----------|-------------------------|
-| **`nan`/`inf` loss** | print/inspect on CPU first; Neuron Explorer tensor view | Is it forward (step 0) or training divergence? (bf16 SDPA → see best-practices §4) |
-| **Training is slow** | recompile count (`grep`), **`metrics_report()` for `aten::`**, `neuron-top`, Neuron Explorer | Recompiling every step? Ops falling back to CPU? Host-bound? Or genuinely compute-bound? |
-| **Slow, no error, device underused** | `torch_xla.debug.metrics.metrics_report()` | **Any `aten::<op>` counter = that op ran on CPU (a fallback).** See §8. |
+| **`nan`/`inf` loss** | print/inspect on CPU first; Neuron Explorer tensor view | Is it forward (step 0) or training divergence? (bf16 SDPA on XLA → see best-practices §4) |
+| **Accuracy lower than you expect, no `nan`** | the same run with bf16 autocast off (fp32) | Is bf16 costing accuracy? (antibody on TorchNeuron → best-practices §4) |
+| **Training is slow** | recompile count (`TORCH_LOGS=recompiles` on TorchNeuron; `grep` on XLA), `neuron-top`, Neuron Explorer; on XLA also **`metrics_report()` for `aten::`** | Recompiling every step? Ops falling back to CPU (XLA)? Host-bound? Or genuinely compute-bound? |
+| **Slow, no error, device underused (XLA)** | `torch_xla.debug.metrics.metrics_report()` | **Any `aten::<op>` counter = that op ran on CPU (a fallback).** See §8. |
+| **`RuntimeError` / `NotImplementedError` on an op (TorchNeuron)** | the error message | The op has no device lowering and CPU fallback is off. Rewrite it; see §8. |
 | **"Stuck" with no progress** | `neuron-top`, recompile count | Almost always recompilation from changing shapes. |
+| **Timings look impossibly fast** | `torch.neuron.synchronize()` (TorchNeuron) / `xm.wait_device_ops()` (XLA) before stopping the clock | You timed the queueing, not the work. |
 | **Device busy / won't launch** | `neuron-ls` | Which PID owns the core; kill the stale process. |
 | **Out of memory / SBUF pressure** | Neuron Explorer memory view | Batch/seq too large; tile/layout pressure. |
 | **Kernel won't compile** | `NEURONX_DUMP_TO`, compiler error | Capture artifacts; file an issue with the dump. |
@@ -179,10 +211,37 @@ shapes; see best-practices §1).
 
 ---
 
-## 8. The silent killer: ops that fall back to CPU
+## 8. Ops the device can't run: an error on TorchNeuron, a silent CPU fallback on XLA
 
-This one deserves its own section because it produces **no error** — just unexplained slowness, and
+Some operators have no device lowering: data-dependent sizes (`.nonzero()`, `x[mask]`), host reads
+(`.item()`), and ops the compiler doesn't support. What happens next depends on the path, and on XLA
 it's easy to chase the wrong thing (batch size, learning rate) for hours.
+
+**On TorchNeuron (the default path), you get an error, not a hidden slowdown.** On a real
+`trn2.3xlarge`, TorchNeuron **raised instead of silently falling back**: complex FFT failed with a
+RuntimeError saying CPU fallback is disabled (`TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1`),
+and a sparse op raised `NotImplementedError`. (`linalg.eig` ran on device.) Under `torch.compile`, a
+data-dependent op also shows up as a **graph break**: Dynamo stops the compiled graph at
+`.nonzero()`, `x[mask]` or `.item()` and runs that part eagerly. Find breaks with
+`TORCH_LOGS=graph_breaks` or `torch._dynamo.explain(fn)(*args)` (`graph_count`, `graph_break_count`,
+`break_reasons`). On CPU, `--only fallback` in the walkthrough shows the `.nonzero()` mask at 2
+graphs / 1 break and `torch.where` at 1 graph / 0 breaks.
+
+**Fix it (both paths).** Rewrite the op to a **fixed-shape, lowered** form:
+- `x[x > 0]` / `.nonzero()` → `torch.where(cond, a, b)` or boolean-mask multiply (keeps shape static).
+- Drop `.item()` in the loop — it forces a host sync (and on XLA it's a fallback trigger). Accumulate
+  on device.
+- Pad dynamic shapes to a fixed size.
+
+**Or know when you can't.** If you genuinely need a data-dependent size (`nonzero` whose output
+length depends on the data), that cost is **inherent** — there's no flag that makes a dynamic-size
+op fast on a static-shape accelerator. The decision rule: if it runs **once at setup**, accept it
+(on TorchNeuron, if the op raises, run that step on CPU before moving tensors to the device); if it
+runs **every step in the hot loop**, you must remove it or rethink the model.
+
+### Optional: PyTorch/XLA — the silent CPU fallback
+
+This one produces **no error** — just unexplained slowness.
 
 **What happens.** When the Neuron compiler / PyTorch-XLA has no device lowering for an operator, it
 does **not** crash. It runs that op on the **CPU** (an "aten fallback"), copying tensors
@@ -206,30 +265,9 @@ PT_XLA_DEBUG_LEVEL=2     # auto-flags metrics anomalies + context switches
 NEURONX_DUMP_TO=./dir    # Neuron compiler logs/IR (ops that didn't lower)
 ```
 
-**Fix it.** Rewrite the op to a **fixed-shape, lowered** form:
-- `x[x > 0]` / `.nonzero()` → `torch.where(cond, a, b)` or boolean-mask multiply (keeps shape static).
-- Drop `.item()` in the loop — it forces a host sync (it's a fallback trigger). Accumulate on device.
-- Pad dynamic shapes to a fixed size.
-
-**Or know when you can't.** If you genuinely need a data-dependent size (`nonzero` whose output
-length depends on the data), that fallback is **inherent** — there's no flag that makes a
-dynamic-size op fast on a static-shape accelerator. The decision rule: if it runs **once at setup**,
-accept it; if it runs **every step in the hot loop**, you must remove it or rethink the model.
-
 The [debugging walkthrough](../examples/debugging/diagnose_common_failures.py) demonstrates all
-three outcomes (`--only fallback`): discover the `aten::` counter, fix it with `torch.where`, and
-recognize the unavoidable case.
-
-> **TorchNeuron (beta) note.** `metrics_report()` and its `aten::` counters belong to PyTorch/XLA.
-> Under `torch.compile` the closest equivalent is a **graph break**: Dynamo stops the compiled graph
-> at a data-dependent op (`.nonzero()`, `x[mask]`, `.item()`) and runs that part eagerly. It's the
-> same lesson by a different mechanism. Find breaks with `TORCH_LOGS=graph_breaks` or
-> `torch._dynamo.explain(fn)(*args)` (`graph_count`, `graph_break_count`, `break_reasons`). On CPU,
-> `--only fallback` shows the `.nonzero()` mask at 2 graphs / 1 break and `torch.where` at 1 graph /
-> 0 breaks. On a real `trn2.3xlarge`, TorchNeuron **raises instead of silently falling back**:
-> complex FFT failed with a RuntimeError saying CPU fallback is disabled
-> (`TORCH_NEURONX_FALLBACK_ONLY_FOR_UNIMPLEMENTED_OPS=1`), and a sparse op raised
-> `NotImplementedError`. You get an error, not a hidden slowdown. (`linalg.eig` ran on device.)
+three outcomes with `--device xla --only fallback`: discover the `aten::` counter, fix it with
+`torch.where`, and recognize the unavoidable case.
 
 ---
 
@@ -240,15 +278,18 @@ failures and shows how to diagnose them with these tools:
 [`examples/debugging/diagnose_common_failures.py`](../examples/debugging/diagnose_common_failures.py).
 It reproduces (1) the bf16 SDPA→`nan` forward-pass failure and the eager fix, (2) the
 variable-shape recompile storm vs. the `drop_last` fix — counting compilations so you can *see* the
-difference — and (3) the silent CPU fallback (`aten::` counters) and how to vectorize it away. Read
-its companion notes in [`examples/debugging/README.md`](../examples/debugging/README.md).
+difference — and (3) the op without a device lowering (graph breaks under `torch.compile`; the silent
+`aten::` CPU fallback on XLA) and how to vectorize it away. Read its companion notes in
+[`examples/debugging/README.md`](../examples/debugging/README.md).
 
 All three demos also **run on a laptop** (the default `--device cpu`, stock PyTorch). There, demos 2
 and 3 show the same lessons through `torch.compile(backend="eager")`: Dynamo graph counts for ragged
 vs fixed shapes, and `torch._dynamo.explain` graph breaks for `.nonzero()` vs `torch.where`.
-`--device xla` is the hardware path. `--device neuron` is the opt-in TorchNeuron beta mode; it falls
-back to CPU when TorchNeuron isn't installed. The walkthrough's neuron mode hasn't been run on
-hardware, but the facts above come from a real Trn2 run (`validation/torchneuron_facts.py`).
+The CLI default stays `cpu`. On Trainium, `--device neuron` is the hardware mode on the default
+path (TorchNeuron, Trn2/Trn3; it falls back to CPU when TorchNeuron isn't installed), and
+`--device xla` is the optional PyTorch/XLA mode (e.g. Trn1), which counts real Neuron compilations
+and reads real `aten::` counters. The walkthrough's neuron mode hasn't been run on hardware, but the
+TorchNeuron facts above come from a real Trn2 run (`validation/torchneuron_facts.py`).
 
 ---
 

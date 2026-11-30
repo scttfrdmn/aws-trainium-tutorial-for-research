@@ -1,7 +1,12 @@
 # Train on Trainium → serve on Inferentia (end-to-end pipeline)
 
-> **Assumed knowledge:** you've run the [biomedical NER example](../use_cases/biomedical_ner.py) so
-> the PyTorch/XLA training path is familiar, and read the
+> **XLA path (Trn1 → Inf2).** Unlike the other examples, which run on TorchNeuron by default, this
+> pipeline uses PyTorch/XLA end to end: it trains on Trn1 (`trn1.32xlarge` by default) and serves on
+> Inf2 with `torch_neuronx.trace()`, both XLA-only. A Trn2/Trn3 serving path is tracked in
+> [issue #25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25).
+
+> **Assumed knowledge:** you've run the [biomedical NER example](../use_cases/biomedical_ner.py) and
+> its optional PyTorch/XLA path (`NER_DEVICE=xla`), so the XLA training path is familiar, and read the
 > [best-practices chapter](../../docs/trainium_development_best_practices.md).
 > **What you'll get:** the *shape* of a real research deployment — train on Trainium, compile once
 > for inference, serve on Inferentia — and the one boundary people get wrong (training vs inference
@@ -60,6 +65,7 @@ support in Neuron 2.29. This example serves on **Inf2** to show the classic trai
 split. `torch_neuronx.trace()` is the **PyTorch/XLA inference** path, which AWS ends on **Trn2/Trn3 in
 Neuron 2.34**; it remains the serving path on **Inf2/Trn1**, which is what this example uses. On
 Trn2/Trn3 the alternative for a BERT classifier like this one is TorchNeuron + `torch.compile`, which is
-still **beta** and not covered here yet. (vLLM Neuron targets LLM serving, so it is not the right tool
-for this sequence classifier.) See the
+AWS public beta as of Neuron 2.33. This example doesn't cover it yet; adding and validating that path
+is [issue #25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25). (vLLM
+Neuron targets LLM serving, so it is not the right tool for this sequence classifier.) See the
 [Inferentia vs Trn2 decision guide](../../VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference).

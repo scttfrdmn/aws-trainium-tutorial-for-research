@@ -19,7 +19,7 @@ Same device, same fixed 64×64×3 input, same batch (64). Two models:
 - **ViT** — a Trainium-shaped vision transformer: patch-embed → 256-wide embedding → 6 blocks of
   *large* attention/MLP matmuls. Attention is hand-written with explicit `q@kᵀ` / `attn@v` matmuls and
   an **fp32 softmax** — deliberately *not* `scaled_dot_product_attention`, which `nan`s in bf16 on
-  Neuron (the [NER example](biomedical_ner.py) hits the same bug).
+  the Neuron XLA path (the [NER example](biomedical_ner.py) hits the same bug there).
 
 For each model we report exact forward FLOPs (`torch.utils.flop_counter`), steady-state device step
 time, and **achieved TFLOP/s** = `3 × fwd_FLOPs ÷ step_time` — a portable proxy for *how full the
@@ -27,20 +27,41 @@ systolic array is*. (The Neuron profiler's MFU is the ground-truth read; achieve
 can run anywhere — see [tools & debugging](../../docs/neuron_tools_and_debugging.md).)
 
 ```bash
-# On a Trainium instance:
+# On a Trainium instance. device=auto picks TorchNeuron on Trn2/Trn3 (compiled by default) and
+# PyTorch/XLA on Trn1, and prints which:
 python examples/use_cases/cv_utilization_spike.py
+
+# TorchNeuron eager instead of torch.compile (shows the eager-mode gap below):
+CV_COMPILE=0 python examples/use_cases/cv_utilization_spike.py
+
+# Optional: force the PyTorch/XLA path (XLA venv):
+CV_DEVICE=xla python examples/use_cases/cv_utilization_spike.py
 
 # Laptop smoke (CPU; FLOP counts exact, timings not meaningful):
 CV_SMOKE=1 python examples/use_cases/cv_utilization_spike.py
 ```
 
-> **Opt-in, beta:** a TorchNeuron backend also exists (`device="neuron"` / `CV_DEVICE=neuron`, plus
-> `CV_COMPILE=1` for `torch.compile`; Trn2/Trn3 only). The XLA path above is the default. On a
-> `trn2.3xlarge`, the ViT/CNN ratio was **0.80 in eager mode** (the thesis fails) but **2.33 under
-> `torch.compile`** (it holds). Eager per-op dispatch hides how well each model fills the array, so
-> measure compiled code when the question is hardware utilization.
+> **Why this example compiles by default (`compile=True`).** On TorchNeuron, a utilization question
+> has to be asked of compiled code. On a `trn2.3xlarge` the ViT/CNN ratio was **0.80 in eager mode**,
+> under the spike's 2.0 gate (the thesis fails), but **2.33 under `torch.compile(backend="neuron")`**
+> (it holds). Eager per-op dispatch hides how well each model fills the array. `compile` only affects
+> TorchNeuron: the XLA path always compiles the step graph, and CPU ignores it.
 
 ## ✅ Result (measured on real hardware)
+
+### TorchNeuron (default path)
+
+**trn2.3xlarge**, single process, Neuron 2.33.38 / torch-neuronx 2.14.3, batch=64:
+
+| Mode | ViT/CNN achieved TFLOP/s | Gate (≥ 2.0) | Harness wall-clock |
+|---|---:|---|---:|
+| `torch.compile(backend="neuron")` (the default) | **2.33** | ✅ passed | 230 s |
+| eager (`CV_COMPILE=0`) | 0.80 | ❌ failed | 96 s |
+
+**→ Compiled, the ViT achieves 2.33× the CNN's TFLOP/s on the same chip.** The per-model step times
+and TFLOP/s of these runs aren't in [`/VALIDATED.md`](../../VALIDATED.md), so only the ratio is quoted.
+
+### Optional: PyTorch/XLA
 
 **trn1.2xlarge**, 1 NeuronCore, Neuron 2.30 (`neuronx-cc 2.25.3371`, torch 2.9.1), batch=64:
 
@@ -49,9 +70,11 @@ CV_SMOKE=1 python examples/use_cases/cv_utilization_spike.py
 | **CNN** (small residual) | 2.47 M | **109.9 GFLOP** | **307.3 ms** | **1.07** |
 | **ViT** (patch-embed, 256-wide, 6 blocks) | 4.81 M | 41.3 GFLOP | 22.5 ms | **5.51** |
 
-**→ The ViT achieves 5.1× the CNN's TFLOP/s on the same chip.**
+**→ The ViT achieves 5.1× the CNN's TFLOP/s on the same chip.** (Re-validated on Neuron 2.33.38 on
+`trn1.2xlarge`: 4.65×. On `trn2.3xlarge` the XLA run fails: `neuronx-cc 2.28` segfaults compiling one
+of its graphs for Trn2, issue #23.)
 
-Look closer — it's even sharper than a 5× headline:
+Look closer at the XLA run — it's even sharper than a 5× headline:
 
 - The CNN does **2.7× *more* total FLOPs** (110 vs 41 GFLOP) yet takes **13.7× *longer* per step**
   (307 vs 22 ms). It is doing more math and getting less done.
@@ -75,17 +98,25 @@ example clears the first; this spike shows what clearing the second looks like �
 
 ## A note on the compile tax (and how to stop paying it)
 
-This spike spent ~**10 minutes compiling** on a cold box (CNN ~5 min, ViT ~2 min) and seconds actually
-measuring. That's the ahead-of-time-compilation cost, and on a fresh cloud instance you pay it *every
-provision* unless you persist the cache. Point `NEURON_COMPILE_CACHE_URL` at **S3** (not local disk,
-which is empty on each new instance) so compiled graphs survive reprovisioning:
+On TorchNeuron the compiled run above took 230 s end to end, compiles included.
+`NEURON_COMPILE_CACHE_URL` had **no effect** on TorchNeuron in our measurements (no files written),
+so the S3-cache advice in the rest of this section is for the XLA path.
+
+### Optional: PyTorch/XLA
+
+On the XLA path this spike spent ~**10 minutes compiling** on a cold box (CNN ~5 min, ViT ~2 min) and
+seconds actually measuring. That's the ahead-of-time-compilation cost, and on a fresh cloud instance
+you pay it *every provision* unless you persist the cache. Point `NEURON_COMPILE_CACHE_URL` at
+**S3** (not local disk, which is empty on each new instance) so compiled graphs survive
+reprovisioning:
 
 ```bash
 export NEURON_COMPILE_CACHE_URL=s3://my-bucket/neuron-cache
-python examples/use_cases/cv_utilization_spike.py     # first box compiles; every later box fetches
+CV_DEVICE=xla python examples/use_cases/cv_utilization_spike.py   # first box compiles; later boxes fetch
 ```
 
-The validation harness exposes this directly: `... --cache-url s3://my-bucket/neuron-cache`. See
+The validation harness exposes this directly:
+`... --backend xla --cache-url s3://my-bucket/neuron-cache`. See
 [best-practices §1b](../../docs/trainium_development_best_practices.md) for the full caching guidance
 (compiler-version pinning, cache-key gotchas).
 

@@ -1,5 +1,11 @@
 # Qwen3 LoRA fine-tune on Trainium
 
+> **XLA-only.** This example uses Hugging Face **optimum-neuron**, which runs on **PyTorch/XLA**, not
+> on TorchNeuron (the tutorial's default backend for the other examples). It needs an XLA venv: in
+> the TorchNeuron venv the script says so and exits. There's no TorchNeuron port. On Trn2,
+> optimum-neuron 0.4.5 still pins its own older stack (torch-neuronx 2.8, Python <3.12), so it gets
+> a separate venv there (see Install).
+
 > **Assumed knowledge:** you've fine-tuned (or understand) an LLM with LoRA/PEFT, and you've read
 > the [best-practices chapter](../../docs/trainium_development_best_practices.md).
 > **What you'll get:** the real, supported way to LoRA-fine-tune a current-gen open LLM on Trainium
@@ -14,16 +20,21 @@ this repo's conventions. The stack is the documented, supported one: `NeuronMode
 ## ⚠️ Hardware-only — no CPU smoke path
 
 Unlike the [NER example](biomedical_ner.py), this **cannot run on CPU**: `NeuronModelForCausalLM`,
-the tensor-parallel `trn_config`, and `NeuronSFTTrainer` are Trainium-specific. Off a Neuron box the
-script prints launch instructions and exits.
+the tensor-parallel `trn_config`, and `NeuronSFTTrainer` are Trainium-specific. Off a Neuron box, or
+in a venv without the PyTorch/XLA stack (such as the TorchNeuron venv), the script prints launch
+instructions and exits.
 
 ## Install (use the pinned `[training]` extra)
 
 ```bash
-# In the DLAMI's NxD-training venv. The [training] extra pins the exact trl/peft the SFT
-# trainer needs:
+# Trn1: in the DLAMI's NxD-training (PyTorch/XLA) venv. The [training] extra pins the exact
+# trl/peft the SFT trainer needs:
 pip install "optimum-neuron[training]"
 ```
+
+**On Trn2** (validated on `trn2.3xlarge`, Neuron 2.33 DLAMI): optimum-neuron, even 0.4.5, pins the
+2.26-era stack (`torch-neuronx 2.8`, `neuronx-cc 2.21`, Python <3.12, NumPy <2), so it needs its own
+venv: Python 3.11 (we used uv), `optimum-neuron[training]`, plus `pyarrow<19`.
 
 > **Gotcha (verified on hardware):** installing `trl`/`peft` *unpinned* gives newer versions and
 > breaks with `ImportError: cannot import name 'clone_chat_template' from 'trl.models'`.
@@ -37,7 +48,7 @@ export NEURON_CC_FLAGS="--model-type transformer --retry_failed_compilation"
 export NEURON_FUSE_SOFTMAX=1
 neuron-ls    # how many NeuronCores?
 
-# trn1.2xlarge (2 cores) — small Qwen3 fits:
+# trn1.2xlarge (2 cores) or trn2.3xlarge — small Qwen3 fits:
 torchrun --nproc_per_node=2 examples/use_cases/qwen3_lora_finetune.py \
     --model_id Qwen/Qwen3-1.7B --tensor_parallel_size 2
 
@@ -100,6 +111,13 @@ epoch = 50 steps:
 
 This is 32 cores vs the 2-core box's ~7 min/step — **the whole point of the bigger instance.**
 
+## ✅ Run-validated on Trn2 (trn2.3xlarge)
+
+`torchrun --nproc_per_node=2 ... --model_id Qwen/Qwen3-1.7B --tensor_parallel_size 2` on a
+**trn2.3xlarge** (Neuron 2.33 DLAMI; optimum-neuron 0.4.5 on its pinned torch-neuronx 2.8 / Python
+3.11 venv): **597 steps in 34 min, final loss 1.40**. Same code as on Trn1; the PyTorch/XLA stack
+optimum-neuron pins is what changes.
+
 ### 🔑 The slow first step is *per-step compilation* — and the cache makes the difference
 
 Two real lessons surfaced, worth teaching explicitly:
@@ -121,7 +139,11 @@ Two real lessons surfaced, worth teaching explicitly:
    with the cache already populated, training hit **~5 s/step by step ~10 with no multi-minute
    compiles at all** — the whole epoch finished in ~4 min of compute instead of being front-loaded by
    ~10 min of compilation. In the cloud, point the cache at **S3** so a fresh instance reuses these
-   graphs (see [best-practices §1b](../../docs/trainium_development_best_practices.md)).
+   graphs (see [best-practices §1b](../../docs/trainium_development_best_practices.md)). This is the
+   XLA compile cache, which is what optimum-neuron uses. One caution from Trn2: with an S3 cache, the
+   multi-process tensor-parallel full fine-tune (optimum-neuron 0.4.5) hung waiting on a compile lock,
+   while the local cache worked; see the
+   [distributed README](../distributed/README.md#on-trn2-full-fine-tune-fits-at-tp4).
 
 ### Gotchas hit (and fixed) on the way — useful to know
 

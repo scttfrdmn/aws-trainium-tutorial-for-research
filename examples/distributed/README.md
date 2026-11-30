@@ -5,33 +5,84 @@
 > **What you'll get:** a real **data-parallel** fine-tune sharded across the NeuronCores of one
 > instance — the thing single-core training leaves on the table.
 
-A `trn1.2xlarge` has **2 NeuronCores**; a `trn1.32xlarge` has **32**. Training on one core wastes the
-rest. There are two ways to use the others, and this directory has an example of each:
+A `trn2.3xlarge` has **4 logical NeuronCores**; a `trn1.2xlarge` has **2** and a `trn1.32xlarge`
+**32**. Training on one core wastes the rest. There are two ways to use the others, and this
+directory has an example of each:
 
 - **Data parallel** — [`data_parallel_ner.py`](data_parallel_ner.py): *replicate* the model on every
   core, split the data, all-reduce gradients. Speeds up training when the model already fits on one
-  core. (First half of this README.)
-- **Tensor parallel** — [`tensor_parallel_full_finetune.py`](tensor_parallel_full_finetune.py):
-  *split* one model across cores — the only single-instance option when the model is **too big for
-  one core** (and an honest, measured look at how far that gets you on 2 cores).
+  core. Native PyTorch DDP on **TorchNeuron** by default; **PyTorch/XLA** DDP optional (the only
+  option on Trn1). (First half of this README.)
+- **Tensor parallel** — [`tensor_parallel_full_finetune.py`](tensor_parallel_full_finetune.py),
+  **XLA-only** (optimum-neuron): *split* one model across cores — the only single-instance option when
+  the model is **too big for one core** (and an honest, measured look at how far that gets you on 2
+  cores, and on Trn2 at TP=4).
   (["Tensor parallelism"](#tensor-parallelism-when-the-model-doesnt-fit-on-one-core) section below.)
 
-The data-parallel example replicates the model per core and averages gradients each step (PyTorch/XLA
-distributed data parallel), using the same task and Trainium-native rules as the validated
-single-core NER example.
+The data-parallel example replicates the model per core and averages gradients each step, using the
+same task and Trainium-native rules as the validated single-core NER example. `DDP_DEVICE` picks the
+path:
+
+| `DDP_DEVICE` | Path | Process-group backend |
+|---|---|---|
+| `auto` (default) | native DDP on TorchNeuron if it's available, else PyTorch/XLA DDP, else native DDP on CPU. Rank 0 prints `[device] device=auto -> <backend>` | as for the path it picks |
+| `neuron` | native PyTorch DDP on TorchNeuron (Trn2/Trn3; AWS public beta as of Neuron 2.33) | `neuron` (override with `DDP_PG_BACKEND`) |
+| `xla` | PyTorch/XLA DDP (Trn1, Trn2) | always `xla` |
+| `cpu` | native DDP on CPU — a laptop proof of the code path | `gloo` (override with `DDP_PG_BACKEND`) |
+
+Rank 0's metrics include `backend`, the path that actually ran.
 
 ## Run it
 
 ```bash
 neuron-ls                                  # how many cores do I have?
+
+# Trn2/Trn3, TorchNeuron venv: auto -> native DDP on TorchNeuron, process-group backend "neuron"
+torchrun --nproc_per_node=2  examples/distributed/data_parallel_ner.py
+
+# Trn1, XLA venv: auto -> PyTorch/XLA DDP (on a box with both stacks, force it with DDP_DEVICE=xla)
 torchrun --nproc_per_node=2  examples/distributed/data_parallel_ner.py   # trn1.2xlarge
 torchrun --nproc_per_node=32 examples/distributed/data_parallel_ner.py   # trn1.32xlarge
+
+# Laptop: 2 CPU processes over gloo (proves the DDP code path end to end)
+DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1 \
+    torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
 ```
 
-`--nproc_per_node` is the number of NeuronCores (one process per core) — this is the AWS-recommended
-launcher for torch-neuronx/XLA training.
+`--nproc_per_node` is the number of NeuronCores (one process per core). Outside torchrun the script
+prints how to launch and returns no metrics. `DDP_SMOKE=1` means 1 epoch on 64 train/eval samples and
+defaults the device to `cpu`; any other `DDP_*` knob you set still applies (`DDP_EPOCHS`,
+`DDP_PER_CORE_BATCH`, `DDP_MAX_TRAIN`, `DDP_MAX_EVAL`, `DDP_MAX_LENGTH`).
 
-## What it demonstrates (beyond single-core)
+## Native PyTorch DDP on TorchNeuron (the default)
+
+This is plain PyTorch distributed, with Trainium as the `"neuron"` device:
+
+| Concept | How |
+|---|---|
+| **Collective backend** | `dist.init_process_group(backend="neuron")` — TorchNeuron's backend (`gloo` and `nccl` fail there). `DDP_PG_BACKEND` overrides it |
+| **Data sharding** | `DistributedSampler(num_replicas, rank, drop_last=True)` — disjoint shard per core, fixed shapes |
+| **Gradient all-reduce** | `torch.nn.parallel.DistributedDataParallel` all-reduces gradients during `backward()`; then a plain `optimizer.step()` |
+| **Precision / compile** | bf16 `torch.autocast`; `DDP_COMPILE=1` adds `torch.compile(backend="neuron")` |
+| **Per-process device** | `neuron:<LOCAL_RANK>`, or the bare `neuron` device when `NEURON_RT_VISIBLE_CORES` limits a process to one core |
+| **Replicas in sync** | each rank prints a parameter checksum after training; matching checksums mean the all-reduce kept the replicas identical |
+| **Checkpointing** | rank 0 only: a CPU copy of the `state_dict` → `torch.save` |
+
+**Verified on a `trn2.3xlarge`** (Neuron 2.33, TorchNeuron, manual torchrun launch):
+backend `neuron`, **eval_f1 0.833**, **117 samples/s**, replicas in sync. The process-group backend
+name came from a facts probe on the same instance type (`validation/torchneuron_facts.py`): `neuron`
+is available, a 2-rank `all_reduce` on `neuron` tensors returned the right result, and `gloo` and
+`nccl` failed. The `NEURON_RT_VISIBLE_CORES` variant of per-process device selection hasn't been
+checked separately.
+
+On a laptop, the `DDP_DEVICE=cpu` command above runs the same native code over gloo. The ranks see
+different data shards, so matching checksums show the gradient all-reduce worked; rank 0 then
+reports `eval_f1`.
+
+## Optional: PyTorch/XLA DDP
+
+`DDP_DEVICE=xla` (or `auto` in an XLA venv, e.g. on Trn1) runs PyTorch/XLA's distributed data
+parallel, the launcher AWS documents for torch-neuronx/XLA training:
 
 | Concept | How |
 |---|---|
@@ -41,36 +92,11 @@ launcher for torch-neuronx/XLA training.
 | **Overlap + mark_step** | `pl.MpDeviceLoader` |
 | **Neuron-correct checkpointing** | rank 0 only: `xm._maybe_convert_to_cpu(state_dict)` → `torch.save` (don't `torch.save` raw XLA tensors) |
 
-## Native PyTorch DDP (opt-in; TorchNeuron beta)
-
-Everything above is the default, documented path (PyTorch/XLA). The same script also has an
-**opt-in** native-PyTorch DDP path, selected with `DDP_DEVICE`: `dist.init_process_group(backend=DDP_PG_BACKEND)`,
-`torch.nn.parallel.DistributedDataParallel` (gradients all-reduce during `backward()`), plain
-`optimizer.step()`, `dist.barrier()`, and a rank-0 checkpoint from a CPU copy of the `state_dict`.
-On `DDP_DEVICE=neuron` it adds bf16 `torch.autocast` (and `torch.compile(backend="neuron")` with
-`DDP_COMPILE=1`).
-
-Prove the DDP code path on a laptop with 2 CPU processes over gloo:
-
 ```bash
-DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1 \
-    torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
+DDP_DEVICE=xla torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
 ```
 
-Each rank prints a parameter checksum after training. The ranks see different data shards, so
-matching checksums show the gradient all-reduce kept the replicas in sync. Rank 0 then reports
-`eval_f1`. `DDP_SMOKE=1` means 1 epoch on 64 train/eval samples; any other `DDP_*` knob you set
-still applies.
-
-**TorchNeuron (`DDP_DEVICE=neuron`, Trn2/Trn3) is beta and unverified here.** The process-group
-backend name for TorchNeuron hasn't been confirmed on hardware, so the script won't guess it. You
-have to set `DDP_PG_BACKEND=<name>` yourself, or list names to probe in `DDP_PG_BACKEND_CANDIDATES`
-(only names that `torch.distributed` reports as available are used). Find the name on a Trn2
-instance first: `validation/torchneuron_facts.py` records which backends are available. Per-process
-device selection (`LOCAL_RANK`, and `NEURON_RT_VISIBLE_CORES` limiting each process to one core) is
-also unverified.
-
-## Does the second core pay off? (measured)
+### Does the second core pay off? (measured, PyTorch/XLA on trn1.2xlarge)
 
 The point of DDP is throughput: two cores should train faster than one. Here's the **same job**
 (NCBI-disease, `bert-base-cased`, 1600 train samples, batch 16/core, 2 epochs, `max_length=64`) run
@@ -88,22 +114,17 @@ the extra **gradient all-reduce** are a larger slice of a shorter run; (2) rank-
 scaling improves as the per-core batch and step count grow (it pays off far more on `trn1.32xlarge`
 with 32 cores and a real dataset). The small `eval_f1` dip is expected too: sharding halves each
 core's data per epoch while gradient averaging acts like a larger effective batch with fewer updates
-per shard — tune epochs/LR if you need to close it.
+per shard — tune epochs/LR if you need to close it. This single-vs-2-core comparison hasn't been
+repeated on TorchNeuron.
 
 > **Measure warm, not cold.** These are **warm-cache** numbers — the *first* run of each pays an
 > ahead-of-time compile (the single-core cold run above spent **201 s of its 844 s** wall-clock on
 > the first-step compile alone). Comparing cold wall-clocks would measure the compiler, not the
 > cores. With the [S3 compile cache](../../docs/trainium_development_best_practices.md) warm, the
-> single-core run drops from **844 s → 36 s**. Always benchmark the second run.
+> single-core run drops from **844 s → 36 s**. Always benchmark the second run. (The S3 cache is an
+> XLA lesson: `NEURON_COMPILE_CACHE_URL` had no effect on TorchNeuron in our measurements.)
 
-## Notes
-
-- **Fixed shapes still matter.** `drop_last=True` on the sampler *and* loaders keeps every core's
-  batch shape identical, so the graph compiles ~once (see best-practices §1).
-- **Eager attention still matters.** bf16 + HF-default SDPA still `nan`s here; the example keeps
-  `attn_implementation="eager"`.
-
-## ✅ Hardware-validated
+### ✅ Hardware-validated (PyTorch/XLA)
 
 Run on a real **trn1.2xlarge** (2 NeuronCores, Neuron 2.30 / torch-neuronx 2.9) via
 `torchrun --nproc_per_node=2` on the **full** NCBI-disease train set (the throughput table above
@@ -116,15 +137,32 @@ instead caps to 1600 samples for a fair single-vs-2-core A/B, so its `eval_f1` i
 | `eval_f1` | **0.826** (P 0.793 / R 0.862) |
 | checkpoint | saved via `xm._maybe_convert_to_cpu` + `torch.save` (rank 0) |
 
-> Note: it's validated by a **manual torchrun launch**, not the single-process harness (which
-> doesn't orchestrate multi-process runs yet) — so it doesn't appear in `VALIDATED.md`'s auto-table.
-> The captured result above is the proof. One API fix was needed and made along the way:
-> torch-xla 2.x replaced `xm.get_ordinal()`/`xm.xrt_world_size()` with
-> `torch_xla.runtime.global_ordinal()`/`world_size()`.
+Also run on a **trn2.3xlarge** (Neuron 2.33, 2 logical cores): `eval_f1` 0.826, 11.6 samples/s.
+That throughput and the TorchNeuron run's 117 samples/s come from separate validation runs, not a
+controlled speed comparison; for a like-for-like comparison of the two backends, see the warm
+single-core numbers in the [NER example](../use_cases/biomedical_ner.md).
+
+One API fix was needed and made along the way: torch-xla 2.x replaced
+`xm.get_ordinal()`/`xm.xrt_world_size()` with `torch_xla.runtime.global_ordinal()`/`world_size()`.
+
+## Notes
+
+- **Fixed shapes still matter** on both paths. `drop_last=True` on the sampler *and* loaders keeps
+  every core's batch shape identical, so the graph compiles ~once (see best-practices §1).
+- **Eager attention.** On the XLA path, bf16 + HF-default SDPA still `nan`s here; the example keeps
+  `attn_implementation="eager"` on both paths.
+- **Validated by manual launch.** Both DDP paths are validated by a **manual torchrun launch**, not
+  the single-process harness (which doesn't orchestrate multi-process runs yet), so they appear in
+  `VALIDATED.md`'s manual table rather than the auto-table.
 
 ---
 
 # Tensor parallelism: when the model doesn't fit on one core
+
+> **XLA-only.** Like the [Qwen3 LoRA example](../use_cases/qwen3_lora_finetune.md), this uses
+> optimum-neuron, which runs on **PyTorch/XLA**, not TorchNeuron. It needs an XLA venv (on Trn2, the
+> separate optimum-neuron venv described in the Qwen3 example); in the TorchNeuron venv it prints the
+> launch commands and exits.
 
 > **Assumed knowledge:** you've run the data-parallel example above and the
 > [Qwen3 LoRA fine-tune](../use_cases/qwen3_lora_finetune.py).
@@ -252,8 +290,8 @@ optimum-neuron environment took a further 149 s to build.
 > TP=4 hung for 52 minutes: one rank logged "Another process must be compiling …" every minute while
 > no compiler was running (load average ~0.1), apparently waiting on a lock nobody held. On the
 > default local cache (`/var/tmp/neuron-compile-cache`) the same run completed. Observed with
-> optimum-neuron 0.4.5 / neuronx-cc 2.21; the single-process examples use the S3 cache without
-> trouble.
+> optimum-neuron 0.4.5 / neuronx-cc 2.21; the single-process examples on the XLA path use the S3
+> cache without trouble.
 
 ## Notes
 

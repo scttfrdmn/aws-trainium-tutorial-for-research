@@ -23,7 +23,9 @@ and scripts linked below — those topics live in dedicated, maintained files ra
 
 ---
 
-## 1. Introduction & Prerequisites {#introduction}
+<a id="introduction"></a>
+
+## 1. Introduction & Prerequisites
 
 ### Who This Tutorial Is For
 This tutorial is designed for academic researchers who:
@@ -62,11 +64,13 @@ Concrete, checkable outcomes — by the end of this tutorial you can:
 
 1. **Set up cost guardrails** so a forgotten instance can't run up a bill (budgets, ephemeral
    auto-terminating instances, emergency shutdown).
-2. **Launch a Trainium instance and run a real fine-tune** on the PyTorch/XLA path — and read the
-   first-step compile cost and throughput honestly.
+2. **Launch a Trainium instance and run a real fine-tune** on TorchNeuron, the default path (or on
+   the optional PyTorch/XLA path, the only one on Trn1), and read the first-step compile cost and
+   throughput honestly.
 3. **Apply the Trainium-native rules** that separate "it works" from "it crawls": static shapes to
-   avoid recompilation, bf16-stable model choices (e.g. eager attention), and `xm.mark_step()`
-   placement. (See the [best-practices chapter](trainium_development_best_practices.md).)
+   avoid recompilation, bf16-stable model choices (e.g. eager attention), and keeping device syncs
+   out of the hot loop (`torch.neuron.synchronize()` only where you time; `xm.mark_step()` placement on
+   XLA). (See the [best-practices chapter](trainium_development_best_practices.md).)
 4. **Decide whether Trainium fits your problem** at all, using the
    [domain decision guide](choose_your_path.md).
 5. **Use the Neuron tools** to diagnose `nan`s, slow training, and compile problems
@@ -85,7 +89,9 @@ Concrete, checkable outcomes — by the end of this tutorial you can:
 
 ---
 
-## 2. FinOps First: Cost Control from Day One {#finops-first}
+<a id="finops-first"></a>
+
+## 2. FinOps First: Cost Control from Day One
 
 ### The #1 Rule: Nothing Runs Permanently
 
@@ -118,7 +124,9 @@ credentials.
 
 ---
 
-## 3. AWS Fundamentals for ML Researchers {#aws-fundamentals}
+<a id="aws-fundamentals"></a>
+
+## 3. AWS Fundamentals for ML Researchers
 
 ### Essential AWS Concepts (15-minute crash course)
 
@@ -133,7 +141,9 @@ credentials.
 
 ---
 
-## 4. Understanding AWS ML Chips vs NVIDIA GPUs {#chip-comparison}
+<a id="chip-comparison"></a>
+
+## 4. Understanding AWS ML Chips vs NVIDIA GPUs
 
 ### Comprehensive Performance Comparison
 
@@ -158,98 +168,118 @@ credentials.
 | On-Demand $/hr | $3.06 | $32.77 | $98.32 | $1.34 | ~$40 | $0.758 |
 | Spot $/hr (avg) | $0.918 | $9.83 | ~$29.50 | $0.40 | ~$12 | $0.227 |
 
+> `trn2.3xlarge` (1 Trainium2 chip), the instance this tutorial starts on, isn't in the table because
+> we have no hourly price we actually paid. Its spot price was *observed* at about $6–8/hr when listed,
+> but we never got the capacity; we rented it as an EC2 Capacity Block instead (a ~14 h block in
+> `ap-southeast-4` cost $32.07 prepaid). See [Using Trn2](quick-start.md#using-trn2).
+
 ### Which Trainium instance to start on
 
-**Start on `trn1.2xlarge`.** It's the cheapest Trainium instance, it's usually available, and all six
-single-device examples in this tutorial were validated on it. On Trn1, PyTorch/XLA is the only path, and that's the
-path this tutorial teaches.
-
-**Trn2 takes the same XLA code**, so you can move up when you need more memory or compute.
-`trn2.3xlarge` has 1 Trainium2 chip (4 logical NeuronCores at LNC=2, 96 GB HBM, 12 vCPU) and
-`trn2.48xlarge` has 16. Two cautions: Trn2 is offered in few regions, and in Sept–Oct 2026 our spot
-and on-demand requests never got capacity. EC2 Capacity Blocks for ML did work. See
+**Start on `trn2.3xlarge`, on an EC2 Capacity Block.** It has 1 Trainium2 chip (4 logical
+NeuronCores at LNC=2, 96 GB HBM, 12 vCPU) and runs **TorchNeuron**, the tutorial's default path. Five
+of the six single-device examples pass on it under TorchNeuron. The sixth, antibody, passed its
+5-seed mean gate in fp32 in a manual run (Spearman 0.430 ± 0.091) and is waiting on the same sweep
+under the harness. See [`VALIDATED.md`](../VALIDATED.md). `trn2.48xlarge` has 16 chips. Two
+cautions: Trn2 is offered in few regions, and in Sept–Oct 2026 our spot and on-demand requests never
+got capacity. EC2 Capacity Blocks for ML did work, and `scripts/ephemeral_instance.py` (which
+defaults to `trn2.3xlarge`) launches into one with `--capacity-reservation-id`. See
 [Using Trn2](quick-start.md#using-trn2) for the regions we saw, the prices we paid, and how to
-point the validation harness at a block. [`VALIDATED.md`](../VALIDATED.md) shows which examples
-passed on `trn2.3xlarge`.
+point the validation harness at a block.
+
+**`trn1.2xlarge` is the cheaper option, on PyTorch/XLA.** It's the cheapest Trainium instance and
+it's usually available. TorchNeuron doesn't run on Trn1, so there you use the optional
+[PyTorch/XLA path](#optional-pytorchxla-trn1-and-libraries-that-need-it); the examples' default
+`device="auto"` picks it on its own. The XLA path is validated 6/6, on trn1.2xlarge and
+trn2.3xlarge ([`VALIDATED.md`](../VALIDATED.md) lists which instance each example passed on).
+Launch one with `--instance-type trn1.2xlarge`; the script then picks the PyTorch 2.9 DLAMI.
 
 ---
 
-## 5. Migrating from CUDA to Neuron {#cuda-migration}
+<a id="cuda-migration"></a>
 
-> **Note (October 2026):** this chapter teaches the **PyTorch/XLA** path (`torch_xla`,
-> `xm.xla_device()`, lazy graphs + `xm.mark_step()`) on **PyTorch 2.9**, the last XLA version. It runs
-> on every Trainium generation, including Trn1. As of Neuron 2.33, AWS also ships **TorchNeuron**, a
-> native eager / `torch.compile` backend, as a **public beta on Trn2/Trn3 only**. This tutorial treats it
-> as beta and keeps XLA as its path until TorchNeuron is GA. [Trying TorchNeuron](#trying-torchneuron),
-> at the end of this chapter, covers it as an optional experiment. See also
-> [XLA vs TorchNeuron](../VERSION_MATRIX.md#-the-pytorch-path-xla-today).
+## 5. Migrating from CUDA to Neuron
 
-### Understanding the Differences (PyTorch/XLA path)
+> **Note (November 2026):** this chapter teaches **TorchNeuron**, AWS's native PyTorch backend
+> (`torch-neuronx` 2.13 / 2.14, PyTorch 2.13 / 2.14). Trainium shows up as an ordinary `"neuron"`
+> device, ops run eagerly, and `torch.compile(backend="neuron")` is optional. TorchNeuron is an AWS
+> **public beta** as of Neuron SDK 2.33 (October 19, 2026), and it runs on **Trn2/Trn3 only**. The
+> tutorial defaults to it anyway, for four reasons: AWS presents it as the future PyTorch path and
+> calls PyTorch/XLA *legacy*; PyTorch 2.9 is the last XLA release; Neuron 2.34 ends PyTorch/XLA
+> inference and NxD Inference on Trn2/Trn3; and eager mode is the closest Trainium gets to CUDA-style
+> PyTorch. It has a cost: on the one model we measured both ways, XLA was faster at warm steady state
+> ([Running on TorchNeuron](#running-on-torchneuron) has the numbers).
+>
+> **PyTorch/XLA** (`torch-neuronx` 2.9) stays as an optional path. It's the only one on Trn1, and the
+> optimum-neuron examples, Inf2 serving (`torch_neuronx.trace`) and satellite's multi-core `torchrun`
+> path still need it; see [Optional: PyTorch/XLA](#optional-pytorchxla-trn1-and-libraries-that-need-it).
+> Every example defaults to `device="auto"`: TorchNeuron if it's available, else PyTorch/XLA, else
+> CPU, and it prints which one ran. See also
+> [TorchNeuron vs XLA](../VERSION_MATRIX.md#-the-pytorch-path-torchneuron-by-default-xla-optional).
 
-| CUDA Concept | Neuron Equivalent | Key Differences |
-|--------------|-------------------|-----------------|
-| `torch.cuda.is_available()` | `torch_xla.core.xla_model.xla_device()` | XLA device abstraction |
-| `.cuda()` | `.to(xla_device)` | Explicit device placement |
+### Understanding the Differences
+
+| CUDA Concept | TorchNeuron Equivalent | Key Differences |
+|--------------|------------------------|-----------------|
+| `torch.cuda.is_available()` | `torch.neuron.is_available()` | The backend autoloads on `import torch`; nothing extra to import |
+| `.cuda()` / `.to("cuda")` | `.to("neuron")` | Same device-placement API |
+| AMP: `torch.autocast("cuda", dtype=torch.bfloat16)` | `torch.autocast(device_type="neuron", dtype=torch.bfloat16)` | bf16 is what the hardware is fast at; check accuracy against fp32 ([best-practices §4](trainium_development_best_practices.md)) |
+| `torch.cuda.synchronize()` | `torch.neuron.synchronize()` | The timing fence: work is queued, so a timer without it measures almost nothing |
+| `torch.compile(model)` (Inductor) | `torch.compile(model, backend="neuron")` | Optional, and not automatically faster (measured below); drop CUDA-only options |
+| NCCL (`init_process_group("nccl")`) | `init_process_group(backend="neuron")` | `gloo` and `nccl` fail on TorchNeuron |
 | CUDA kernels | Neuron Kernel Interface (NKI) | Different syntax |
 | cuDNN | Neuron optimized ops | Automatic in most cases |
-| Mixed precision (AMP) | Native BF16 support | Built into hardware |
-| NCCL | Neuron Collective Comm | Different but similar API |
 
-### The biggest mental shift: eager (GPU) vs trace-and-compile (Neuron)
+### The biggest mental shift: everything compiles the first time it sees a shape
 
 This is the difference that surprises CUDA users most, so it's worth stating plainly:
 
-- **On a GPU, PyTorch is *eager* by default.** Each op dispatches immediately to a precompiled
-  cuDNN/cuBLAS kernel. There's no whole-model compile step, so a brand-new model just *runs* — the
-  first step is about as fast as the hundredth. (GPUs *do* have a compile path — `torch.compile` /
-  TorchInductor, and NVCC for custom kernels — but you opt into it, and it's incremental.)
-- **On Neuron today (PyTorch/XLA), the default is the opposite: trace-the-whole-graph, then compile
-  it ahead of time.** Your ops aren't run as you write them — they're *recorded* into a graph, and
-  `xm.mark_step()` is the call that says "compile and run everything recorded since the last one."
-  The *first* time the compiler sees a graph it lowers the entire thing to a **NEFF** (Neuron
-  Executable File Format — the compiled binary the chip runs) before anything executes. That up-front
-  compile is real — seconds for small models, **many minutes for a heavy graph** — and it's the
-  single biggest "why is my first step taking forever?!" shock when porting from CUDA.
+- **On a GPU, eager PyTorch dispatches each op to a precompiled cuDNN/cuBLAS kernel.** There's no
+  compile step for a brand-new model, so the first step is about as fast as the hundredth. (GPUs *do*
+  have a compile path — `torch.compile` / TorchInductor, and NVCC for custom kernels — but you opt
+  into it, and it's incremental.)
+- **On Trainium, nothing runs until the Neuron compiler (`neuronx-cc`) has compiled it** into a
+  **NEFF** (Neuron Executable File Format — the compiled binary the chip runs). TorchNeuron's eager
+  mode looks like GPU eager, but it **compiles per op and per shape on first use**. On a
+  `trn2.3xlarge`, the first call of a matmul took 55 s, the repeat 0.0008 s, and the same op at a new
+  shape 1.3 s. Under `torch.compile(backend="neuron")` the unit is a whole graph: it compiles on the
+  first call and recompiles when input shapes change. Either way, the first time the device sees a
+  shape is slow, and a program that keeps presenting new shapes keeps compiling.
 
-So the contrast isn't really "GPU JIT vs Neuron AOT" — it's **eager-by-default vs
-graph-compiled-by-default**. Neither is wrong; they're different execution models. The practical
-consequences (and how to make the compile a *one-time* cost) are the whole point of
+So the contrast isn't really "GPU eager vs Neuron graphs". It's **precompiled kernels vs
+compile-on-first-sight**. The practical consequences are the whole point of
 [best-practices §1](trainium_development_best_practices.md#1-the-1-issue-compilation-and-why-iteration-feels-slow):
-persist the compile cache (S3), pre-compile with `neuron_parallel_compile` (on a cheap CPU box —
-compilation doesn't need a NeuronCore), and keep shapes static so you compile once and reuse.
+keep shapes static so you compile once and reuse, watch for recompiles (`TORCH_LOGS=recompiles`),
+and discard the compile-bound first steps when you measure. (PyTorch/XLA works differently again: it
+traces a whole training step into a lazy graph; see
+[the XLA execution model](#the-xla-execution-model-trace-the-whole-step-then-compile) below.)
 
-For the deeper migration lessons (lazy execution, `mark_step`, static shapes, bf16 gotchas), see
-the [Trainium development best practices](trainium_development_best_practices.md) chapter and the
-[validated NER example](../examples/use_cases/biomedical_ner.py) — it's a real CUDA-style training
-loop ported to the XLA/Neuron path.
+For the deeper migration lessons (static shapes, sync points, bf16 gotchas), see the
+[Trainium development best practices](trainium_development_best_practices.md) chapter and the
+[validated NER example](../examples/use_cases/biomedical_ner.py): a real CUDA-style training loop
+that runs on both backends from one script.
 
+<!-- "trying-torchneuron" is this section's old anchor; kept so existing links still resolve. -->
 <a id="trying-torchneuron"></a>
-### Trying TorchNeuron (public beta, Trn2/Trn3 only)
+### Running on TorchNeuron
 
-> **Validated on Trn2.** The smoke check below (eager and `torch.compile`) and the NER exemplar on
-> TorchNeuron both passed on a real `trn2.3xlarge` (Neuron 2.33, `torch-neuronx 2.14.3.0.1`); see
-> [`VALIDATED.md`](../VALIDATED.md). The setup commands come from AWS's
+> **Validated on Trn2.** The smoke check below (eager and `torch.compile`) passed on a real
+> `trn2.3xlarge` (Neuron 2.33, `torch-neuronx 2.14.3.0.1`), and so did the TorchNeuron defaults of 5
+> of the 6 single-device examples; see [`VALIDATED.md`](../VALIDATED.md). The setup commands come
+> from AWS's
 > [TorchNeuron quickstart](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/get-started/quickstart-torch-neuron.html)
-> as of 2.33, so check it for changes. TorchNeuron is **beta** and runs on **Trn2/Trn3 only**; on Trn1,
-> stay on the XLA path above.
+> as of 2.33, so check it for changes. TorchNeuron is an AWS **public beta** and runs on **Trn2/Trn3
+> only**; on Trn1, use the [optional PyTorch/XLA path](#optional-pytorchxla-trn1-and-libraries-that-need-it).
 
 TorchNeuron (`torch-neuronx` 2.13 / 2.14, PyTorch 2.13 / 2.14) is AWS's **native** PyTorch backend:
-Trainium shows up as a regular PyTorch device instead of an XLA device. Relative to the XLA code in
-this tutorial, the changes are:
-
-| PyTorch/XLA (this tutorial) | TorchNeuron |
-|---|---|
-| `import torch_xla.core.xla_model as xm`; `xm.xla_device()` | nothing to import: PyTorch autoloads the backend on `import torch`; use `.to("neuron")` |
-| `xm.mark_step()` to compile and run the recorded graph | eager: ops run as you call them. Or `torch.compile(model, backend="neuron")` |
-| bf16 via the compiler's auto-cast | `torch.autocast(device_type="neuron")` |
-| `xm.optimizer_step(opt)` | the plain `opt.step()` |
-
-(`import torch_neuronx` is only needed for its own APIs, such as running NKI kernels. When moving CUDA
-code, drop CUDA-only `torch.compile` options like `mode="max-autotune-no-cudagraphs"`.)
+Trainium shows up as a regular PyTorch device instead of an XLA device. The
+[table above](#understanding-the-differences) maps the CUDA calls. (`import torch_neuronx` is only
+needed for its own APIs, such as running NKI kernels. When moving CUDA code, drop CUDA-only
+`torch.compile` options like `mode="max-autotune-no-cudagraphs"`.)
 
 **Setup** (from the quickstart):
 ```bash
-# On a TorchNeuron DLAMI, activate the bundled venv:
+# On the Neuron multi-framework DLAMI, activate the bundled TorchNeuron venv
+# (scripts/ephemeral_instance.py does this for you on trn2/trn3):
 source /opt/aws_neuronx_venv_torch_neuronx_2_14_0/bin/activate
 
 # Or, on a plain Ubuntu 26.04 AMI (after installing the Neuron driver/runtime per the quickstart;
@@ -257,9 +287,11 @@ source /opt/aws_neuronx_venv_torch_neuronx_2_14_0/bin/activate
 python -m pip install "torch-neuronx==2.14.*" "neuronx-cc==2.*" nki \
     --extra-index-url https://pip.repos.neuron.amazonaws.com \
     --extra-index-url https://download.pytorch.org/whl/cpu
+# (`make install-neuron` installs this repo's TorchNeuron pins.)
 ```
 
-**Smoke check** (adapted from the quickstart's verification script):
+**Smoke check** (adapted from the quickstart's verification script; `python -m
+validation.torchneuron_smoke` runs the same check on hardware and records a provenance artifact):
 ```python
 import torch  # autoloads TorchNeuron
 
@@ -270,16 +302,34 @@ xn = x.to("neuron")
 torch.testing.assert_close((xn @ xn.T).cpu(), expected, rtol=1e-4, atol=1e-5)
 ```
 
-**What still applies from this tutorial.** `torch.compile` compiles a graph on first call and
-recompiles when input shapes change (standard `torch.compile` behavior), so the static-shape and
-compile-cache lessons carry over. The hardware is the same, so bf16 and filling the 128×128 array
-still matter. Eager mode skips the up-front whole-graph compile. This tutorial hasn't measured how eager
-performance compares, so measure on your own workload.
+**What carries over, and what's different.** The hardware is the same on both backends, so static
+shapes, bf16 and filling the 128×128 array still matter. What we measured on a `trn2.3xlarge`
+(TorchNeuron 2.14.3, Neuron 2.33) with `python -m validation.torchneuron_facts`:
+- **Eager compiles per op and per shape** (the 55 s / 0.0008 s / 1.3 s figures above), so the
+  static-shape lessons apply in eager mode too, not only inside `torch.compile`.
+- **`NEURON_COMPILE_CACHE_URL` had no effect**: no files were written. The XLA path's S3 compile-cache
+  trick doesn't carry over as-is.
+- **There's no `Compilation Successfully Completed` log line.** Watch recompiles with
+  `TORCH_LOGS=recompiles` instead ([tools & debugging §7](neuron_tools_and_debugging.md)).
+- **Ops it can't lower raise an error.** There's no silent CPU fallback.
+- **The bf16 SDPA `nan` from the XLA path doesn't reproduce.** SDPA and plain attention both stayed
+  finite under `torch.autocast(device_type="neuron", dtype=torch.bfloat16)`.
+- **`torch.neuron.synchronize()` blocks** until queued work finishes; use it as the timing fence.
 
-**Try it on the NER exemplar.** The same example runs on both backends:
-`NER_DEVICE=neuron python examples/use_cases/biomedical_ner.py` (eager), and add `NER_COMPILE=1` for
-`torch.compile`. bf16 comes from `torch.autocast(device_type="neuron")`, and the optimizer step is a
-plain `optimizer.step()`.
+**Run the examples.** On Trn2 with the TorchNeuron venv active, every example's default
+`device="auto"` picks TorchNeuron and prints `[device] device=auto -> neuron`. For the NER exemplar,
+`python examples/use_cases/biomedical_ner.py` runs eager; add `NER_COMPILE=1` for `torch.compile`, and
+use `NER_DEVICE` to force a backend (`neuron`, `xla` or `cpu`). bf16 comes from
+`torch.autocast(device_type="neuron")`, and the optimizer step is a plain `optimizer.step()`. Two
+examples change a default on TorchNeuron because of a measurement:
+- **`cv_utilization_spike` compiles by default.** Its ViT/CNN throughput ratio was 0.80 in eager mode,
+  below its 2.0 gate, and 2.33 under `torch.compile`.
+- **`antibody_affinity_slm` runs fp32.** Over 5 seeds each, Spearman was 0.354 ± 0.023 with bf16
+  autocast and 0.430 ± 0.091 in fp32.
+
+For more than one NeuronCore, native PyTorch DDP works with process-group backend `"neuron"`: `ddp_ner`
+reached eval_f1 0.833 at 117 samples/s on a `trn2.3xlarge`
+([Advanced Distributed Training Patterns](#advanced-distributed-training-patterns) has the shape of it).
 
 **Measured on the same `trn2.3xlarge`, one logical NeuronCore per run** (Neuron 2.33; NER with 3
 epochs, batch 32, seq 64). There are two kinds of number, and they tell different stories:
@@ -288,7 +338,7 @@ epochs, batch 32, seq 64). There are two kinds of number, and they tell differen
 |---|---|---|---|
 | PyTorch/XLA (`torch-neuronx` 2.9) | 0.853 ± 0.005 | **228.5 ± 1.3** (240.2 alone on the chip) | 889 s |
 | TorchNeuron, eager | 0.850 ± 0.005 | 199.5 ± 0.1 (199.3 alone) | 196 s |
-| TorchNeuron, `torch.compile(backend="neuron")` | 0.860 (n=1) | 31.0 | ~50 min* |
+| TorchNeuron, `torch.compile(backend="neuron")` | 0.860 (n=1) | 31.0 | ~49 min* |
 
 - **Steady state, warm compile cache:** XLA was about **15–20% faster** than eager TorchNeuron at the
   same accuracy. `torch.compile` was several times *slower* than eager on this model. These are
@@ -297,25 +347,84 @@ epochs, batch 32, seq 64). There are two kinds of number, and they tell differen
   TorchNeuron.
 - **First cold run:** XLA spent most of its first run compiling, while eager TorchNeuron starts training
   almost immediately. That cold-start gap is what made an earlier single run look like "TorchNeuron
-  4.5× faster". It was compile time, not compute. It's also exactly what a persistent compile cache (S3)
-  removes for XLA; see [best-practices §1](trainium_development_best_practices.md).
+  4.5× faster". It was compile time, not compute. For XLA, a persistent compile cache (S3) removes it;
+  see [best-practices §1](trainium_development_best_practices.md).
 
-\* The first `torch.compile` attempt trained for about 50 minutes before crashing in evaluation on a
-bug in this tutorial (since fixed). A cold-cache `torch.compile` number is still open
-([#27](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/27)).
+\* Measured on a cold cache ([#27](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/27)):
+49 min of training wall time against ~13 min warm, 3035 s for the whole run, steady state 31.9
+samples/s, eval_f1 0.860.
 
-This is one model on a beta backend. It doesn't make a case for moving work off XLA. This tutorial stays
-on XLA until TorchNeuron is GA. Measure your own workload, and compare **warm** steady state, not first
-runs.
+This is one model. On it, XLA's warm steady-state throughput was about 15–20% higher than the default
+path's at the same accuracy, and `torch.compile` didn't pay off. The tutorial defaults to TorchNeuron for
+the reasons in the chapter note, not because it was faster here. XLA training still works on Trn2 (AWS
+has announced no end date for XLA *training*), so if steady-state throughput is what matters for your
+job, measure both, and compare **warm** steady state, not first runs.
 
 Further reading: [build your first model](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/get-started/quickstart-build-first-model.html)
 (eager + `torch.compile`), [troubleshooting](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/troubleshooting.html),
 and AWS's [training paths](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/training/index.html)
 page (AWS's own positioning of the two paths).
 
+### Optional: PyTorch/XLA (Trn1, and libraries that need it)
+
+PyTorch/XLA (`torch-neuronx` 2.9 on PyTorch 2.9, the last XLA release) runs on every Trainium
+generation and on Inf2. You need it for:
+- **Trn1**, where it's the only PyTorch path;
+- the **optimum-neuron** examples (Qwen3 LoRA, the tensor-parallel full fine-tune), which pin their own
+  XLA-era stack (`torch-neuronx` 2.8) in a separate venv and don't run in the TorchNeuron venv;
+- **Inf2 serving** through `torch_neuronx.trace()` ([§6](#complete-workflow));
+- satellite's multi-core **`torchrun`** path, which is XLA-only.
+
+On Trn2/Trn3, XLA training keeps working, but PyTorch/XLA inference ends there in Neuron 2.34, and AWS
+calls the XLA path legacy for new work.
+
+**Setup.** Use the PyTorch 2.9 DLAMI's venv (`/opt/aws_neuronx_venv_pytorch_2_9*`; the
+multi-framework DLAMI has no XLA venv), or `make install-neuron-xla`.
+`scripts/ephemeral_instance.py --instance-type trn1.2xlarge` (or `--neuron-stack xla`) picks that
+DLAMI and activates the venv. Under `device="auto"` the examples pick XLA when TorchNeuron isn't
+available; force it with `device="xla"` (`NER_DEVICE=xla` for the NER exemplar).
+
+**CUDA → PyTorch/XLA:**
+
+| CUDA Concept | PyTorch/XLA Equivalent | Key Differences |
+|--------------|-------------------|-----------------|
+| `torch.cuda.is_available()` | `torch_xla.core.xla_model.xla_device()` | XLA device abstraction |
+| `.cuda()` | `.to(xla_device)` | Explicit device placement |
+| CUDA kernels | Neuron Kernel Interface (NKI) | Different syntax |
+| cuDNN | Neuron optimized ops | Automatic in most cases |
+| Mixed precision (AMP) | Native BF16 support | Built into hardware |
+| NCCL | Neuron Collective Comm | Different but similar API |
+
+**Porting existing XLA code to TorchNeuron:**
+
+| PyTorch/XLA | TorchNeuron |
+|---|---|
+| `import torch_xla.core.xla_model as xm`; `xm.xla_device()` | nothing to import: PyTorch autoloads the backend on `import torch`; use `.to("neuron")` |
+| `xm.mark_step()` to compile and run the recorded graph | eager: ops run as you call them. Or `torch.compile(model, backend="neuron")` |
+| bf16 via the compiler's auto-cast | `torch.autocast(device_type="neuron")` |
+| `xm.optimizer_step(opt)` | the plain `opt.step()` |
+| `xm.wait_device_ops()` before stopping a timer | `torch.neuron.synchronize()` |
+
+#### The XLA execution model: trace the whole step, then compile
+
+On PyTorch/XLA the default is *trace-the-whole-graph, then compile it ahead of time*. Your ops
+aren't run as you write them — they're *recorded* into a graph, and `xm.mark_step()` is the call that
+says "compile and run everything recorded since the last one." The *first* time the compiler sees a
+graph it lowers the entire thing to a NEFF before anything executes. That up-front compile is real —
+seconds for small models, **many minutes for a heavy graph** (the NER table above: most of XLA's 889 s
+first cold run was compiling) — and it's the single biggest "why is my first step taking forever?!"
+shock when porting from CUDA to XLA.
+
+The XLA fixes are in
+[best-practices §1](trainium_development_best_practices.md#1-the-1-issue-compilation-and-why-iteration-feels-slow):
+persist the compile cache (S3), pre-compile with `neuron_parallel_compile` (on a cheap CPU box —
+compilation doesn't need a NeuronCore), and keep shapes static so you compile once and reuse.
+
 ---
 
-## 6. Complete Trainium → Inferentia Workflow {#complete-workflow}
+<a id="complete-workflow"></a>
+
+## 6. Complete Trainium → Inferentia Workflow
 
 > **📌 2026 framing: "train on Trainium, serve on Inferentia" is now one option, not the default.**
 > AWS has not announced an Inferentia3, and NxD Inference **dropped Inf2/Trn1 support in Neuron
@@ -323,8 +432,11 @@ page (AWS's own positioning of the two paths).
 > inference**. Inferentia2 is still GA and is a fine, cost-optimized target for **smaller,
 > latency-sensitive models**. In **Neuron 2.34 the NxD Inference APIs and PyTorch/XLA inference end on
 > Trn2/Trn3**. AWS's replacements there (**vLLM Neuron** for LLM serving, TorchNeuron + `torch.compile`)
-> are both still **beta** as of 2.33. The `torch_neuronx.trace()` flow below is the XLA inference path:
-> it stays supported on **Inf2/Trn1**, which is where this example serves. See the
+> are both still **beta** as of 2.33. The `torch_neuronx.trace()` flow below is the
+> [PyTorch/XLA](#optional-pytorchxla-trn1-and-libraries-that-need-it) inference path, not the
+> TorchNeuron default: it stays supported on **Inf2/Trn1**, which is where this example serves. A
+> Trn2/Trn3 serving path on TorchNeuron isn't in this tutorial yet; it's tracked in
+> [#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25). See the
 > [Inferentia vs Trainium decision guide](../VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference).
 
 ### End-to-End Example: Climate Model Training and Deployment
@@ -348,7 +460,9 @@ See `examples/complete_workflow/` for the full implementation.
 
 ---
 
-## 7. Advanced Patterns: NKI & Modern Architectures {#advanced-patterns}
+<a id="advanced-patterns"></a>
+
+## 7. Advanced Patterns: NKI & Modern Architectures
 
 > **Skip this section on a first read.** It previews advanced topics — custom NKI kernels (with
 > SBUF/PSUM and the systolic array, all defined in [novel kernels](novel_kernels_on_trainium.md)) and
@@ -464,6 +578,46 @@ Answer:"""
 
 ### Advanced Distributed Training Patterns
 
+On TorchNeuron, data parallelism is **stock PyTorch DDP** with process-group backend `"neuron"`
+(`gloo` and `nccl` fail there), one process per NeuronCore under `torchrun`. The runnable version is
+[`examples/distributed/data_parallel_ner.py`](../examples/distributed/data_parallel_ner.py), which
+reached eval_f1 0.833 at 117 samples/s on a `trn2.3xlarge` with the replicas in sync. Its shape,
+illustrative and trimmed:
+
+```python
+# Illustrative: native DDP on TorchNeuron. Launch: torchrun --nproc_per_node=2 train.py
+import os
+
+import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+local_rank = int(os.environ["LOCAL_RANK"])
+dist.init_process_group(backend="neuron")  # the Neuron process-group backend
+device = torch.device("neuron", local_rank)  # one NeuronCore per process
+
+model = DDP(model_fn().to(device))  # gradients all-reduce during backward()
+opt = torch.optim.AdamW(model.parameters(), lr=3e-5)
+# loader: DistributedSampler + drop_last=True -> disjoint shards, fixed shapes
+for batch in loader:
+    batch = {k: v.to(device) for k, v in batch.items()}
+    with torch.autocast(device_type="neuron", dtype=torch.bfloat16):
+        loss = model(**batch).loss
+    loss.backward()
+    opt.step()  # the plain optimizer step
+    opt.zero_grad()
+```
+
+Tensor parallelism in this repo goes through optimum-neuron, which needs the XLA stack
+([`tensor_parallel_full_finetune.py`](../examples/distributed/tensor_parallel_full_finetune.py) and
+the [Qwen3 LoRA example](../examples/use_cases/qwen3_lora_finetune.py)).
+
+#### Optional: the PyTorch/XLA version (Trn1, and libraries that need it)
+
+The XLA-era sketch below is **illustrative and not validated**: check each `NEURON_CC_FLAGS` flag
+against `neuronx-cc --help` on your DLAMI before using it. The validated XLA DDP path is
+`DDP_DEVICE=xla` in the same `data_parallel_ner.py` (eval_f1 0.826).
+
 ```python
 class TrainiumDistributedTrainer:
     """Advanced distributed training utilizing Trainium2 features"""
@@ -508,32 +662,63 @@ class TrainiumDistributedTrainer:
 
 ---
 
-## 8. Compilation: why your first step takes forever (and how to tame it) {#compilation}
+<a id="compilation"></a>
 
-The single biggest surprise for people coming from CUDA is **compilation time**. Neuron is an
-ahead-of-time (AOT) compiled platform: the Neuron compiler (`neuronx-cc`) turns your model graph
-into a NEFF (Neuron Executable File Format) binary before it can run. This is very different from
-eager CUDA execution.
+## 8. Compilation: why your first step takes forever (and how to tame it)
+
+The single biggest surprise for people coming from CUDA is **compilation time**. Whichever PyTorch
+path you use, the Neuron compiler (`neuronx-cc`) turns work into a NEFF (Neuron Executable File
+Format) binary before it can run. What gets compiled differs:
+- **TorchNeuron eager** (the default) compiles **per op and per shape** on first use. The first call
+  of a matmul took 55 s on a `trn2.3xlarge`, the repeat 0.0008 s, the same op at a new shape 1.3 s.
+- **TorchNeuron + `torch.compile(backend="neuron")`** compiles a **graph** on its first call and
+  recompiles when input shapes change.
+- **PyTorch/XLA** (optional) compiles each **lazy graph** cut by `xm.mark_step()`, usually a whole
+  training step at once.
+
+This is very different from eager CUDA execution, where every op already has a precompiled kernel.
 
 ### Why compiles can take *hours*
 
-- **Every distinct graph shape triggers a compile.** Under PyTorch/XLA, a new input shape, batch
-  size, or sequence length produces a new graph. Dynamic shapes (variable sequence lengths,
-  `if`-on-tensor control flow, padding that changes per batch) can cause **recompilation on almost
-  every step** — this is the classic "my training loop never makes progress" symptom.
+- **Every distinct shape triggers a compile.** A new input shape, batch size, or sequence length is a
+  new set of op compiles in eager mode, a recompile under `torch.compile`, and a new graph under
+  PyTorch/XLA. Dynamic shapes (variable sequence lengths, `if`-on-tensor control flow, padding that
+  changes per batch) can cause **recompilation on almost every step** — this is the classic "my
+  training loop never makes progress" symptom.
 - **Large models = large graphs.** Multi-billion-parameter models, big fused attention graphs, and
   aggressive optimization levels expand compiler search/scheduling time substantially. Hours-long
-  compiles for large LLMs are not unusual on a first run.
-- **First-run cost is paid once — if you let it cache.** Without caching, you re-pay on every job.
+  compiles for large LLMs are not unusual on a first run. Measured here: the NER exemplar under
+  `torch.compile` trained for 49 min on a cold cache against ~13 min warm, and the Qwen3-1.7B
+  tensor-parallel full fine-tune (XLA, via optimum-neuron) spent ~28 of its 29 min compiling.
+- **First-run cost is paid once — if it's cached.** Without caching, you re-pay on every job.
 
-### How to tame it
+### How to tame it on TorchNeuron
+
+1. **Keep shapes static.** Pad to fixed sequence lengths and use fixed batch sizes (`drop_last=True`)
+   so the same ops and graphs are reused. Bucketing (a small set of fixed shapes) beats fully
+   dynamic shapes. This matters in eager mode too, because eager compiles per shape.
+2. **Watch for recompiles** with `TORCH_LOGS=recompiles` (and `TORCH_LOGS=graph_breaks` under
+   `torch.compile`). The XLA log line `Compilation Successfully Completed` never appears on
+   TorchNeuron, so don't count on grepping for it.
+3. **Choose eager or `torch.compile` by measurement.** On NER, `torch.compile` ran at 31 samples/s
+   against 199.5 for eager; on the cv spike, compiling raised the ViT/CNN ratio from 0.80 to 2.33.
+   Neither is the right default for every model.
+4. **Don't count on `NEURON_COMPILE_CACHE_URL`.** It had no effect on TorchNeuron in our test (no
+   files written), so an S3 cache doesn't carry TorchNeuron compiles to a fresh instance the way it
+   does for XLA. Budget the cold compile on each new instance, and discard compile-bound steps when you
+   measure.
+
+### How to tame it on PyTorch/XLA (optional path)
 
 1. **Use the persistent compile cache.** Point `NEURON_COMPILE_CACHE_URL` at a local dir or an S3
    bucket so compiled NEFFs are reused across runs and across nodes:
    ```bash
    export NEURON_COMPILE_CACHE_URL="s3://my-bucket/neuron-cache"   # or a local path
    ```
-   A warm cache turns an hours-long startup into seconds. Share the cache across a cluster.
+   A warm cache turns an hours-long startup into seconds. Share the cache across a cluster. One
+   caveat from Trn2: an S3 cache hung a multi-process (`torchrun`) TP=4 optimum-neuron run for 52 min
+   on a compile lock, where the local cache worked; see the
+   [distributed README](../examples/distributed/README.md).
 
 2. **Pre-compile ahead of the run with `neuron_parallel_compile`.** Instead of compiling lazily
    during the first (very slow) training epoch, do a trial run that *collects* all graphs and
@@ -544,18 +729,21 @@ eager CUDA execution.
    ```
    The first command runs your script with execution stubbed so it only captures graphs.
 
-3. **Keep shapes static.** Pad to fixed sequence lengths and use fixed batch sizes so the same
-   graph is reused. Bucketing (a small set of fixed shapes) beats fully dynamic shapes. Watch for
-   accidental recompiles with `NEURON_RT_LOG_LEVEL=INFO` or the profiler.
+3. **Keep shapes static**, as on TorchNeuron, so the same graph is reused. Watch for accidental
+   recompiles with `NEURON_RT_LOG_LEVEL=INFO` (count `Compilation Successfully Completed` lines) or the
+   profiler.
 
 4. **Right-size the optimization level.** The compiler accepts flags via `NEURON_CC_FLAGS`
    (e.g. `--optlevel`/`-O`); lower levels compile faster for debugging, higher levels run faster.
    Iterate at a low level, then compile once at the high level for the production run.
 
-> **Rule of thumb:** if "training" seems stuck with high host CPU and no step progress, you are
-> almost certainly recompiling every step. Fix the shapes, then warm the cache.
+> **Rule of thumb (both paths):** if "training" seems stuck with high host CPU and no step
+> progress, you are almost certainly recompiling every step. Fix the shapes first; on XLA, then
+> warm the cache.
 
-## 9. The Neuron simulator / NKI simulation: what it can and can't do {#simulator}
+<a id="simulator"></a>
+
+## 9. The Neuron simulator / NKI simulation: what it can and can't do
 
 You do **not** need a Trainium/Inferentia instance to start developing — especially for custom
 **NKI** kernels. NKI provides a **simulation mode** that runs a kernel on CPU using NumPy semantics
@@ -605,7 +793,7 @@ np.testing.assert_allclose(out, reference, rtol=1e-2)
 | **BERT-Large Fine-tuning** |
 | | H100 | 0.6 | 17.70 | F1: 91.3 |
 | | Trainium2 | 0.9 | 10.80 | F1: 91.2 |
-| | Trainium1 | 2.4 | 0.96 | F1: 91.1 |
+| | Trainium1 (PyTorch/XLA) | 2.4 | 0.96 | F1: 91.1 |
 | **Llama 2 7B Training** |
 | | H100 | 10 | 295.00 | PPL: 5.2 |
 | | Trainium2 | 12 | 144.00 | PPL: 5.3 |
@@ -651,5 +839,5 @@ The future of academic ML research is cost-efficient, and AWS ML chips provide t
 
 ---
 
-*Last Updated: October 20, 2026*
-*Tutorial Version: 0.1.0 — targets Neuron SDK 2.33.0 / PyTorch 2.9 (PyTorch/XLA)*
+*Last Updated: November 29, 2026*
+*Tutorial Version: 0.1.0 — targets Neuron SDK 2.33.0: TorchNeuron (`torch-neuronx` 2.14, PyTorch 2.14) by default; PyTorch/XLA (PyTorch 2.9) optional*

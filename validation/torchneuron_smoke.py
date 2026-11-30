@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """TorchNeuron (native backend) smoke check -- the exact check from the tutorial's docs.
 
-`docs/main_tutorial_doc.md#trying-torchneuron` shows a minimal TorchNeuron check adapted from AWS's
+`docs/main_tutorial_doc.md#running-on-torchneuron` shows a minimal TorchNeuron check adapted from AWS's
 quickstart. This script runs that same check on real hardware and writes a provenance artifact
 (`validation/results/torchneuron_smoke@<instance>.json`) so the section can point at a real run
 instead of being labeled unvalidated.
