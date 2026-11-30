@@ -10,6 +10,43 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Changed (TorchNeuron is the default path, #121)
+This reverses the earlier "TorchNeuron is beta; XLA leads until GA" policy (see "TorchNeuron
+framing: beta until GA" below). TorchNeuron is still AWS public beta as of Neuron 2.33.
+- **Every example defaults to `device="auto"`.** It tries TorchNeuron, then PyTorch/XLA, then CPU,
+  and prints one line saying which ran (`[device] device=auto -> neuron`).
+  - Explicit `device="xla"` / `"neuron"` behave as before.
+  - Each `run()` now returns `"backend"`: the backend that actually ran.
+- **New per-example defaults:**
+  - **cv_utilization_spike:** compiles by default (`compile=True`). Eager TorchNeuron gives a
+    ViT/CNN ratio of 0.80, below the 2.0 gate; compiled gives 2.33.
+  - **antibody_affinity_slm:** runs fp32 (`autocast_bf16=False`). bf16 gave Spearman 0.354±0.023
+    and fp32 gave 0.430±0.091, over 5 seeds each (#24).
+  - Both settings are no-ops on XLA.
+- **Native DDP is the default on TorchNeuron.**
+  - `data_parallel_ner` picks native DDP with process-group backend `neuron`, verified on
+    trn2.3xlarge, unless TorchNeuron is absent. `DDP_PG_BACKEND` still overrides.
+  - satellite's torchrun path stays XLA-only, and says so when XLA is missing.
+- **qwen3_lora / tensor-parallel** now check for the XLA stack: optimum-neuron doesn't run in the
+  TorchNeuron venv.
+- **Fixed:** `NER_SMOKE=1` no longer drops `NER_DEVICE` / `NER_COMPILE`.
+- **Registry re-keyed.**
+  - The six default entries (`ner_biomedical`, …) run on TorchNeuron on trn2.3xlarge.
+  - `<key>_xla` entries are the optional PyTorch/XLA path, with the same configs as before.
+  - `ner_biomedical_compile`, `cv_utilization_spike_eager` and `antibody_affinity_slm_bf16` are
+    extras, listed but not counted.
+  - `registry.LEGACY_KEYS` / `canonical_key` map every pre-#121 artifact onto today's keys.
+- **Harness: `--backend {neuron,xla}`** (default neuron).
+  - It selects the `--all` set, the venv guard (`torch.neuron.is_available()` or the XLA import
+    check), the DLAMI (multi-framework or PyTorch 2.9), and the `--create-venv` stack.
+  - Defaults move to `--instance trn2.3xlarge --region ap-southeast-4`.
+  - The harness now records the backend each run reports (`backend` in the artifact; `torch_xla`
+    in `versions`). A full run that fell back to another backend is ❌ failed.
+- **VALIDATED.md is TorchNeuron-first.**
+  - Coverage counts the TorchNeuron defaults: 5/6. antibody shows unvalidated until its fp32 sweep
+    runs under the harness; the existing fp32 result is a manual log.
+  - PyTorch/XLA has its own section and coverage line: 6/6.
+
 ### Changed (helper scripts default to Trn2 + TorchNeuron, #121)
 - **`scripts/ephemeral_instance.py` launches a real Neuron DLAMI.** It looks up the AMI in SSM
   instead of returning a placeholder: the multi-framework DLAMI (TorchNeuron venv) for trn2/trn3,
