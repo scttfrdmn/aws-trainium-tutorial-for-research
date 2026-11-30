@@ -189,8 +189,14 @@ The virtual environment is handled by uv in the common setup step below (`uv ven
    Enter:
    - AWS Access Key ID
    - AWS Secret Access Key
-   - Default region: `us-east-1` (recommended for Trainium)
+   - Default region: the region you'll run Trainium in (see the note below)
    - Output format: `json`
+
+   > **Which region?** Trainium availability is sparse and account-specific. In this project's tests
+   > (Oct 2026), `trn2.3xlarge`, the default instance, was offered only in `ap-southeast-4` and
+   > `sa-east-1`, `trn2.48xlarge` only in `us-east-2`, and `us-east-1` offered no Trn2. For Trn2, use
+   > the region of your EC2 Capacity Block (see [Using Trn2](quick-start.md#using-trn2)). For the
+   > cheaper `trn1.2xlarge` (PyTorch/XLA), this tutorial's commands use `us-east-2`.
 
 2. **Verify AWS access**:
    ```bash
@@ -325,7 +331,7 @@ sudo apt install -y python3-dev libffi-dev libssl-dev
 3. **Environment Variables**:
    ```bash
    # Add to ~/.bashrc, ~/.zshrc, or equivalent
-   export AWS_DEFAULT_REGION=us-east-1
+   export AWS_DEFAULT_REGION=ap-southeast-4   # the region you run Trainium in (here: one that offered trn2.3xlarge)
    export AWS_PAGER=""  # Disable pager for CLI output
    ```
 
@@ -365,5 +371,5 @@ After completing this setup:
 
 ---
 
-*Last updated: 2026-10-20 (targets Neuron SDK 2.33 / PyTorch 2.9, XLA path)*
+*Last updated: 2026-11-29 (targets Neuron SDK 2.33; TorchNeuron by default, PyTorch/XLA optional)*
 *Tested on: macOS 14, Windows 11, Ubuntu 22.04*

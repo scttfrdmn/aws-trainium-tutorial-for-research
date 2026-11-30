@@ -14,14 +14,19 @@ example.
 
 ## Step 1 — What shape is your workload?
 
-Trainium is an **ahead-of-time-compiled, bf16-native, static-shape, matmul-optimized** accelerator
+Trainium is a **compiled, bf16-native, static-shape, matmul-optimized** accelerator
 (see [best practices](trainium_development_best_practices.md) and
 [novel kernels](novel_kernels_on_trainium.md) for *why*). That shape determines fit. In plain terms,
 those four adjectives mean:
-- **ahead-of-time-compiled** — your whole model is compiled to a binary *before* it runs (slow first
-  step, fast after), unlike eager GPU PyTorch where each line runs immediately;
+- **compiled** — your model runs as compiled Neuron binaries, so the first steps pay for compilation
+  and later ones are fast. That's unlike eager GPU PyTorch, where each op dispatches to a precompiled
+  kernel. When the compile happens depends on the path. On the default **TorchNeuron** path, eager mode
+  compiles each op, and each new input shape, the first time it sees it; `torch.compile` compiles a
+  whole graph on first call. On the optional **PyTorch/XLA** path, the whole recorded graph is compiled
+  ahead of time, before it runs;
 - **bf16-native** — the math runs in 16-bit `bfloat16` (with FP32 accumulation), not fp32;
-- **static-shape** — tensor shapes must be fixed; a *new* shape triggers a fresh (slow) recompile;
+- **static-shape** — tensor shapes must be fixed; a *new* shape triggers a fresh (slow) compile, on
+  either path;
 - **matmul-optimized** — built around large matrix multiplies (the systolic array below).
 
 > **Two terms used below, in plain language:**
@@ -38,7 +43,7 @@ those four adjectives mean:
 |---|---|---|
 | **Transformer training / fine-tuning** (LLM, BERT-family, ViT) | ✅ Strong | Dense matmul + attention; static shapes; the mainstream Neuron path. |
 | **Large-batch / high-throughput inference** | ✅ Strong | Throughput-oriented; vLLM Neuron targets this (NxD Inference APIs end on Trn2/Trn3 in Neuron 2.34). |
-| **CNN / dense vision** training | ✅ Runs / 🟡 utilization | It runs cleanly (static shapes, bf16), but a *small* CNN under-fills the 128×128 array — we [measured a ViT at 5× the TFLOP/s](../examples/use_cases/cv_utilization_spike.md). Wider/ViT-shaped vision uses the chip far better. |
+| **CNN / dense vision** training | ✅ Runs / 🟡 utilization | It runs cleanly (static shapes, bf16), but a *small* CNN under-fills the 128×128 array. We [measured a ViT's TFLOP/s against a CNN's](../examples/use_cases/cv_utilization_spike.md): 4.6× on `trn1.2xlarge` (PyTorch/XLA), and 2.33× on `trn2.3xlarge` with TorchNeuron `torch.compile`. Eager TorchNeuron gave 0.80×, so measure utilization on compiled code. Wider/ViT-shaped vision uses the chip far better. |
 | **Classic dense ML** (MLPs, matrix factorization, big linear algebra) | ✅ Good | Matmul-heavy, regular. |
 | **Scientific compute that's matmul/FFT-heavy with regular tiling** | 🟡 Promising | Possible via NKI; see the novel-kernels chapter — but expect real kernel work. |
 | **Heavy dynamic shapes** (wildly varying seq lengths, ragged batches) | 🟡 Caution | Each new shape recompiles. Workable with bucketing/padding, but it's effort. |
@@ -73,13 +78,13 @@ Score your workload. The more "yes", the better the fit (details + the *why* in
 | If you're doing… | Start with | Then |
 |---|---|---|
 | **Any first run / NLP fine-tune** | [Biomedical NER](../examples/use_cases/biomedical_ner.py) (validated) | best-practices → tools & debugging |
-| **An LLM fine-tune (LoRA*)** | [Qwen3 LoRA fine-tune](../examples/use_cases/qwen3_lora_finetune.py) (optimum-neuron) | best-practices + sizing for your instance |
-| **Train then serve** | [Trainium → Inferentia pipeline](../examples/complete_workflow/) (illustrative template) | [Inferentia vs Trn2 decision guide](../VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference) |
+| **An LLM fine-tune (LoRA*)** | [Qwen3 LoRA fine-tune](../examples/use_cases/qwen3_lora_finetune.py) (optimum-neuron; PyTorch/XLA only) | best-practices + sizing for your instance |
+| **Train then serve** | [Trainium → Inferentia pipeline](../examples/complete_workflow/) (illustrative template; PyTorch/XLA, for Inf2 serving) | [Inferentia vs Trn2 decision guide](../VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference) |
 | **Satellite / image classification (CNN)** | [Satellite land-cover](../examples/use_cases/satellite_landcover.py) | keep tiles fixed-size → then the [utilization spike](../examples/use_cases/cv_utilization_spike.py) |
 | **"Is my model the *shape* the hardware wants?"** | [CV utilization spike](../examples/use_cases/cv_utilization_spike.py) (measures achieved TFLOP/s) | profiler MFU in [tools & debugging](neuron_tools_and_debugging.md) |
 | **Quant finance / time series** | a *sequence model* over your series — adapt the [NER example](../examples/use_cases/biomedical_ner.py) (swap dataset + head) | static-shape + bf16 review (Monte-Carlo / tick-event sims stay on CPU — see domain notes below) |
 | **A custom kernel / new operator** | [Novel kernels on Trainium](novel_kernels_on_trainium.md) | NKI simulation → hardware |
-| **Multi-NeuronCore / bigger models** | [Distributed training](../examples/distributed/) (torchrun: data-parallel *and* tensor-parallel examples) | the [tensor-parallel full fine-tune](../examples/distributed/tensor_parallel_full_finetune.py) (why full FT needs more than 2 cores) → [Qwen3 LoRA](../examples/use_cases/qwen3_lora_finetune.py) |
+| **Multi-NeuronCore / bigger models** | [Distributed training](../examples/distributed/) (torchrun: data-parallel, native DDP on TorchNeuron; tensor-parallel, PyTorch/XLA only) | the [tensor-parallel full fine-tune](../examples/distributed/tensor_parallel_full_finetune.py) (why full FT needs more than 2 cores) → [Qwen3 LoRA](../examples/use_cases/qwen3_lora_finetune.py) |
 | **"It's slow / it `nan`s / it won't compile"** | [Neuron tools & debugging](neuron_tools_and_debugging.md) | the symptom→tool table |
 | **Using Claude Code / Kiro; want an AI accelerator** | [Agentic Neuron development side-quest](agentic_development_sidequest.md) | AWS's official NKI / autoport / profiling agents |
 
@@ -112,9 +117,9 @@ few small added matrices — far cheaper, and the standard way to fine-tune an L
 Run the cheapest possible probe: take the [NER example](../examples/use_cases/biomedical_ner.py),
 swap in a small slice of *your* data and *your* model, and run the CPU smoke path
 (`NER_SMOKE=1 …`). If it adapts cleanly with static shapes, you're likely a good fit — validate on
-real hardware next (start on `trn1.2xlarge`; for Trainium2, see
-[Using Trn2](quick-start.md#using-trn2)). If you find yourself fighting dynamic shapes or control flow at every turn,
-that's your answer too.
+real hardware next. Start on `trn2.3xlarge` in an EC2 Capacity Block (the default TorchNeuron path), or
+on `trn1.2xlarge` on spot, the cheaper PyTorch/XLA option; see [Using Trn2](quick-start.md#using-trn2).
+If you find yourself fighting dynamic shapes or control flow at every turn, that's your answer too.
 
 ---
 

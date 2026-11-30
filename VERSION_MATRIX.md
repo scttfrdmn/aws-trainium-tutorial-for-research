@@ -2,7 +2,7 @@
 
 This document tracks software versions, dependencies, and the current platform direction for the AWS Trainium & Inferentia tutorial components.
 
-**Last Updated**: 2026-10-27
+**Last Updated**: 2026-11-29
 **Reference**: [AWS Neuron release notes](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/release-notes/index.html)
 **Legend**: ✅ Current/recommended | ⚠️ Legacy/maintenance | ❌ Archived/EOL | 🔬 Preview
 
@@ -18,8 +18,8 @@ This document tracks software versions, dependencies, and the current platform d
 | Component | Version | Status | Notes |
 |-----------|---------|--------|-------|
 | **AWS Neuron SDK** | 2.33.0 | ✅ | Latest release (2026-10-19) |
-| **torch-neuronx 2.9** (PyTorch/XLA) | `2.9.0.2.15` | ✅ ⚠️ | PyTorch 2.9, the **last XLA version** and **this tutorial's path**. Same build since 2.31.1; runs on Trn1, Trn2, Trn3, Inf2. AWS now calls XLA the *legacy* path for new work |
-| **TorchNeuron** (`torch-neuronx` 2.13 / 2.14) | `2.13.3.0` / `2.14.3.0` | 🔬 | Native PyTorch backend (`neuron` device, eager + `torch.compile`). **Public beta in 2.33; Trn2/Trn3 only.** See [XLA vs TorchNeuron](#-the-pytorch-path-xla-today) |
+| **TorchNeuron** (`torch-neuronx` 2.13 / 2.14) | `2.13.3.0` / `2.14.3.0` | ✅ 🔬 | Native PyTorch backend (`neuron` device, eager + `torch.compile`) and **this tutorial's default path** (2.14). **Public beta in 2.33; Trn2/Trn3 only.** See [TorchNeuron vs XLA](#-the-pytorch-path-torchneuron-by-default-xla-optional) |
+| **torch-neuronx 2.9** (PyTorch/XLA) | `2.9.0.2.15` | ✅ ⚠️ | PyTorch 2.9, the **last XLA version**; **optional** here, the only path on Trn1/Inf2, and what optimum-neuron needs. Same build since 2.31.1; runs on Trn1, Trn2, Trn3, Inf2. AWS now calls XLA the *legacy* path for new work |
 | **Neuron Compiler** (`neuronx-cc`) | 2.28.7631 | ✅ | 2.27.5334 in 2.32; 2.26.6360 in 2.31 |
 | **NxD Training** (NeuronX Distributed) | 1.x | ⚠️ | XLA-based; AWS lists it under *legacy training frameworks* |
 | **NxD Inference** (NeuronX Distributed) | 0.10.x | ⚠️ | Trn2+ only since 2.29 (Inf2/Trn1 → pin 2.28); maintenance mode since 2.32; **APIs end on Trn2/Trn3 in 2.34** |
@@ -35,34 +35,65 @@ This document tracks software versions, dependencies, and the current platform d
 > [component release notes](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/release-notes/index.html)
 > for the precise version bundled with your SDK.
 
-## 🔀 The PyTorch path: XLA today
+## 🔀 The PyTorch path: TorchNeuron by default, XLA optional
 
-This tutorial targets the **PyTorch/XLA** path (`torch-neuronx` 2.9): select an XLA device
-(`xm.xla_device()`), build a lazy graph, and materialize it with `xm.mark_step()`. Every example here
-uses it, and it is the **only** PyTorch path on Trn1.
+This tutorial's default path is **TorchNeuron** (`torch-neuronx` 2.14, PyTorch 2.14). Trainium is a
+regular PyTorch device named `"neuron"`: ops run eagerly after `.to("neuron")`, or you wrap a model in
+`torch.compile(backend="neuron")`. Every example defaults to `device="auto"`. That picks TorchNeuron if
+it's available, else PyTorch/XLA, else CPU, and prints one line saying which ran
+(`[device] device=auto -> neuron`). TorchNeuron is AWS **public beta** as of Neuron 2.33 and runs on
+**Trn2/Trn3 only**.
 
-As of **Neuron 2.33 (October 2026)** AWS ships two PyTorch backends under the same `torch-neuronx`
-package name:
+**PyTorch/XLA** (`torch-neuronx` 2.9) is optional: select an XLA device (`xm.xla_device()`), build a lazy
+graph, and materialize it with `xm.mark_step()`. Pick it with `device="xla"`, or an example's env
+override such as `NER_DEVICE=xla`. It is the **only** PyTorch path on Trn1, and these still need it:
+- the optimum-neuron examples (`qwen3_lora`, `tp_full_finetune`), which don't run in the TorchNeuron venv;
+- the Inf2 serving step of the train→serve pipeline (`torch_neuronx.trace`);
+- the satellite example's `torchrun` path.
 
-| | PyTorch/XLA (this tutorial) | TorchNeuron (native) |
+As of **Neuron 2.33 (October 2026)** AWS ships both backends under the same `torch-neuronx` package
+name:
+
+| | TorchNeuron (default here) | PyTorch/XLA (optional) |
 |---|---|---|
-| Package | `torch-neuronx` 2.9.0.2.15 | `torch-neuronx` 2.13.3.0 / 2.14.3.0 |
-| PyTorch | 2.9 (the last XLA version) | 2.13 / 2.14 |
-| Programming model | lazy graph + `xm.mark_step()` | eager `.to("neuron")`, or `torch.compile(backend="neuron")` |
-| Hardware | Trn1, Trn2, Trn3, Inf2 | **Trn2, Trn3 only** |
-| Status | Production; AWS now calls it *legacy* for new work | **Public beta** |
-| Inference on Trn2/Trn3 | **Ends in Neuron 2.34** | The stated replacement |
+| Package | `torch-neuronx` 2.13.3.0 / 2.14.3.0 | `torch-neuronx` 2.9.0.2.15 |
+| PyTorch | 2.13 / 2.14 | 2.9 (the last XLA version) |
+| Programming model | eager `.to("neuron")`, or `torch.compile(backend="neuron")` | lazy graph + `xm.mark_step()` |
+| When it compiles | eager: each op, and each new shape, on first use; `torch.compile`: a graph on first call, again when shapes change | the whole recorded graph, ahead of time, the first time each graph is seen |
+| Persistent compile cache (`NEURON_COMPILE_CACHE_URL`) | had no effect in our tests | works; an S3 URL makes a compile one-time across instances |
+| Hardware | **Trn2, Trn3 only** | Trn1, Trn2, Trn3, Inf2 |
+| Status | **Public beta**; AWS's docs present it as the future path | Production; AWS now calls it *legacy* for new work |
+| Inference on Trn2/Trn3 | The stated replacement | **Ends in Neuron 2.34** |
+
+**Why default to a beta backend?**
+- AWS's docs present TorchNeuron as the future path and call PyTorch/XLA *legacy*.
+- PyTorch 2.9 is the last XLA release, so the XLA path won't get newer PyTorch.
+- In Neuron 2.34, PyTorch/XLA inference and the NxD Inference APIs end on Trn2/Trn3.
+- Eager `.to("neuron")` is the closest thing to CUDA-style PyTorch: no lazy graph, no `mark_step()`,
+  and a plain `optimizer.step()`.
+
+**What it costs, measured** (`trn2.3xlarge`, Neuron 2.33, one logical NeuronCore per run; details in
+[Running on TorchNeuron](docs/main_tutorial_doc.md#running-on-torchneuron)):
+- **Throughput:** warm NER steady state was 228.5 samples/s on PyTorch/XLA, 199.5 on eager TorchNeuron
+  and 31 with `torch.compile`, at about the same F1 (0.853, 0.850 and 0.860).
+- **Compiles:** eager TorchNeuron compiles each op, and each new shape, on first use. A cold NER run
+  with `torch.compile` took 49 min (eval_f1 0.860).
+- **Compile cache:** `NEURON_COMPILE_CACHE_URL` had no effect on TorchNeuron, so the S3 compile-cache
+  lesson applies to PyTorch/XLA only.
+- **Coverage:** 5 of the 6 single-device examples are validated on TorchNeuron; `antibody_affinity_slm`
+  waits on its fp32 5-seed sweep under the harness. All 6 are validated on PyTorch/XLA. See
+  [`VALIDATED.md`](VALIDATED.md).
 
 **Which should you use?**
-- **Trn1:** XLA is the only option, and that's what this tutorial teaches.
+- **New work on Trn2/Trn3:** TorchNeuron, the default. Validate it on your workload, and compare
+  **warm** steady state, not first runs.
+- **Trn1:** PyTorch/XLA is the only option; `device="auto"` picks it there.
+- **optimum-neuron, Inf2 serving, satellite's `torchrun` path:** PyTorch/XLA, on any instance.
 - **Existing XLA code on Trn2/Trn3:** training keeps working (AWS has announced no end date for XLA
   *training*), but serving on the XLA path ends in 2.34, so plan a migration.
-- **New work on Trn2/Trn3:** AWS's docs point new work at TorchNeuron, but it's **beta**. This tutorial
-  keeps XLA as its path until TorchNeuron is GA. If you experiment with it, validate it on your workload
-  first; see [Trying TorchNeuron](docs/main_tutorial_doc.md#trying-torchneuron).
 
 The concepts this tutorial teaches (compile cost, static shapes, bf16, filling the 128×128 array)
-apply to both backends: `torch.compile` on TorchNeuron still compiles a graph on first call and
+apply to both backends: eager TorchNeuron compiles again for each new shape, and `torch.compile`
 recompiles when shapes change.
 
 ## 🎯 When to use Inferentia2 vs Trainium2 for inference
@@ -82,7 +113,8 @@ mode**, not the forward-looking platform.
 
 **Use Trainium2 (Trn2) for inference when:**
 - Serving large models or running high-throughput / batch inference.
-- You want to stay on the **actively developed** software path (NxD Inference + vLLM plugin).
+- You want to stay on the **actively developed** software path (vLLM Neuron, TorchNeuron +
+  `torch.compile`; NxD Inference is in maintenance mode and its APIs end on Trn2/Trn3 in 2.34).
 - You're standing up a **new production service** intended to last.
 - You want training and inference on one chip family.
 
@@ -108,11 +140,12 @@ mode**, not the forward-looking platform.
 ### PyTorch Stack (Neuron 2.33.0)
 | Component | Version | Status | Neuron Compatible |
 |-----------|---------|--------|-------------------|
-| **PyTorch** | 2.9 | ✅ | ✅ **Current — last PyTorch/XLA version; this tutorial's target** |
+| **PyTorch** | 2.13 / 2.14 | ✅ 🔬 | TorchNeuron (native backend): **this tutorial's default** (2.14). Public beta, Trn2/Trn3 only |
+| **PyTorch** | 2.9 | ✅ | ✅ Last PyTorch/XLA version; optional here, required on Trn1 and by optimum-neuron |
 | **PyTorch** | 2.7 / 2.8 | ⚠️ | EOL in 2.29; pin to Neuron 2.28 if required |
-| **PyTorch** | 2.13 / 2.14 | 🔬 | TorchNeuron (native backend), public beta, Trn2/Trn3 only; not used by this tutorial's examples |
+| **torch-neuronx** | 2.14.3.0 | ✅ 🔬 | TorchNeuron; the default path (Trn2/Trn3) |
 | **torch-neuronx** | 2.9.0.2.15 | ✅ | XLA path; required on Trn1 |
-| **torch-xla** | 2.9 | ✅ | Underpins `torch-neuronx` |
+| **torch-xla** | 2.9 | ✅ | Underpins the XLA `torch-neuronx`; TorchNeuron doesn't use it |
 | **transformers** | recent | ✅ | Use version paired with current `optimum-neuron` |
 
 ### TensorFlow Stack — ❌ Archived
@@ -137,9 +170,9 @@ SDKs but will not receive new features or hardware support.
 | Instance | Chip | Status | Use Case |
 |----------|------|--------|----------|
 | **trn2.48xlarge** | Trainium2 (16 chips, 1,536 GiB device mem) | ✅ | Current flagship — large-scale training **and inference** |
-| **trn2.3xlarge** | Trainium2 (1 chip, 96 GB HBM, 4 logical NeuronCores at LNC=2, 12 vCPU) | ✅ | Single-chip Trn2; few regions, capacity scarce (see [Using Trn2](docs/quick-start.md#using-trn2)) |
-| **trn1.32xlarge** | Trainium1 (16 chips) | ✅ | Large-scale training |
-| **trn1.2xlarge** | Trainium1 (1 chip) | ✅ | Entry-level training / experimentation |
+| **trn2.3xlarge** | Trainium2 (1 chip, 96 GB HBM, 4 logical NeuronCores at LNC=2, 12 vCPU) | ✅ | Single-chip Trn2 and **this tutorial's default instance** (TorchNeuron). Few regions; spot/on-demand capacity scarce, EC2 Capacity Blocks worked (see [Using Trn2](docs/quick-start.md#using-trn2)) |
+| **trn1.32xlarge** | Trainium1 (16 chips) | ✅ | Large-scale training (PyTorch/XLA only) |
+| **trn1.2xlarge** | Trainium1 (1 chip) | ✅ | Cheapest Trainium for training / experimentation; usually available on spot. PyTorch/XLA only (no TorchNeuron on Trn1) |
 | **Trn3 UltraServer** | Trainium3 | 🔬 | Announced re:Invent 2025; private preview, UltraServer-scale |
 | **inf2.xlarge → inf2.48xlarge** | Inferentia2 | ⚠️ | GA but maintenance mode; cost-optimized inference for smaller models (see decision guide above) |
 | **inf1.\*** | Inferentia1 | ❌ | Legacy; `torch-neuron` path is archived |
@@ -210,7 +243,7 @@ bandwidth, ~1.3 PFLOPS FP8 per chip. Confirm exact figures on the
 | NxD Inference now in maintenance mode | NxD Inference (2.32) | Feature work is slowing; track the release notes | As of Neuron 2.32 |
 | NumPy 2.1 dropped | Neuron 2.32 | Use NumPy 2.2 or 2.3 | As of Neuron 2.32 |
 | NxD Inference APIs + PyTorch/XLA inference end on Trn2/Trn3 | Neuron 2.34 | Move serving to vLLM Neuron / TorchNeuron (`torch.compile`); both beta as of 2.33 | Announced in 2.33 |
-| TorchNeuron is Trn2/Trn3-only | `torch-neuronx` 2.13/2.14 | Stay on XLA `torch-neuronx` 2.9 on Trn1 | Beta scope |
+| TorchNeuron is Trn2/Trn3-only | `torch-neuronx` 2.13/2.14 | Stay on XLA `torch-neuronx` 2.9 on Trn1 (`device="auto"` picks it there) | Beta scope |
 | Amazon Linux 2 dropped | Neuron 2.33 | Use Ubuntu 24.04/26.04 or AL2023 | As of Neuron 2.33 |
 | JAX path is beta | jax-neuronx 0.10.x | Use PyTorch path for production | Upstream beta |
 
@@ -222,7 +255,8 @@ they do **not** run workloads on live Neuron hardware. Coverage numbers should b
 run, not from a static table here.
 
 Recommended OS baseline matches the current Neuron DLAMI: **Ubuntu 24.04** (or Amazon Linux 2023)
-with Python 3.10–3.13.
+with Python 3.10–3.13. Standalone TorchNeuron wheels support Ubuntu 26.04 only; on the Ubuntu 24.04
+multi-framework DLAMI, use its bundled TorchNeuron venv.
 
 ## 📦 Installation Requirements
 
@@ -232,7 +266,8 @@ with Python 3.10–3.13.
 CPU: x86_64 (for development)
 Memory: 8GB RAM minimum, 16GB recommended
 Storage: 50GB free space
-OS: Linux (Amazon Linux 2, Ubuntu 20.04+, RHEL 8+)
+OS: any for laptop development; on the Neuron instance, Ubuntu 24.04/26.04 or AL2023
+    (Amazon Linux 2 was dropped in Neuron 2.33)
 
 # AWS Requirements
 AWS CLI: v2.15.0+
@@ -240,57 +275,81 @@ Boto3: v1.34.0+
 Valid AWS credentials with Neuron permissions
 ```
 
-### Installation (Neuron SDK 2.33.0, PyTorch 2.9 / XLA path)
+### Installation (Neuron SDK 2.33.0)
 
 > The fastest, most reliable way to get a known-good stack is the **AWS Neuron DLAMI** (Deep
 > Learning AMI) or a Neuron Deep Learning Container — they bundle matched driver + runtime +
-> framework versions. The pip recipe below is for custom environments. Always confirm exact
-> versions against the
+> framework versions. The pip recipes below are for custom environments. Always confirm exact
+> versions against AWS's
+> [TorchNeuron quickstart](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/get-started/quickstart-torch-neuron.html)
+> and, for XLA, the
 > [PyTorch Neuron setup guide](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/frameworks/torch/torch-neuronx/setup/pytorch-install.html).
+> The two stacks pin different `torch` versions, so give each its own venv.
+
+**TorchNeuron (default; Trn2/Trn3).** `make install-neuron` installs the same pins.
 
 ```bash
-# Core Neuron installation (PyTorch/XLA path — current as of Neuron 2.33.0)
-# torch-neuronx pulls a matched torch / torch-xla; let the Neuron index resolve the pin.
+# On the 2.33 multi-framework Neuron DLAMI, activate the bundled venv (nothing to install):
+source /opt/aws_neuronx_venv_torch_neuronx_2_14_0/bin/activate
+
+# Custom environment: install the Neuron driver/runtime first (per the TorchNeuron quickstart);
+# standalone wheels support Ubuntu 26.04 only. The CPU torch index keeps pip from pulling CUDA wheels.
 python -m pip install --upgrade pip
-pip install torch-neuronx neuronx-cc \
-    --extra-index-url https://pip.repos.neuron.amazonaws.com
+pip install "torch-neuronx==2.14.*" "neuronx-cc==2.*" nki \
+    --extra-index-url https://pip.repos.neuron.amazonaws.com \
+    --extra-index-url https://download.pytorch.org/whl/cpu
+
+# Check:
+python -c 'import torch; print(torch.neuron.is_available())'
+```
+
+**Optional: PyTorch/XLA (Trn1, and libraries that need it).** `make install-neuron-xla` installs the
+same `torch-neuronx` pins. On a DLAMI, the PyTorch 2.9 DLAMI's `/opt/aws_neuronx_venv_pytorch_2_9*` venv
+has this preinstalled; the 2.33 multi-framework DLAMI has no XLA venv.
+
+```bash
+# Core Neuron installation (PyTorch/XLA path — current as of Neuron 2.33.0). Pin 2.9: TorchNeuron
+# ships under the same package name with higher versions (2.13/2.14). It pulls a matched torch / torch-xla.
+python -m pip install --upgrade pip
+pip install "torch-neuronx==2.9.*" "neuronx-cc==2.*" \
+    --extra-index-url https://pip.repos.neuron.amazonaws.com \
+    --extra-index-url https://download.pytorch.org/whl/cpu
 pip install transformers "optimum[neuron]"
 
-# Distributed training / inference (recommended libraries)
+# Distributed training / inference (XLA-based libraries)
 pip install neuronx-distributed neuronx-distributed-inference \
     --extra-index-url https://pip.repos.neuron.amazonaws.com
+```
 
+**Other stacks and the tutorial's own dependencies.**
+
+```bash
 # JAX (beta, research only)
 # pip install jax-neuronx --extra-index-url https://pip.repos.neuron.amazonaws.com
 
 # NOTE: TensorFlow Neuron is archived — no install recipe is provided.
-# NOTE: TorchNeuron (torch-neuronx 2.13/2.14, Trn2/Trn3, public beta) installs differently;
-#       see docs/main_tutorial_doc.md "Trying TorchNeuron".
 
-# Development dependencies (latest tested versions)
-pip install \
-    boto3==1.35.0 \
-    pandas==2.2.2 \
-    numpy==1.26.4 \
-    matplotlib==3.9.0 \
-    scikit-learn==1.5.0 \
-    pytest==8.2.2 \
-    black==24.4.2 \
-    flake8==7.1.0
+# Tutorial dependencies (scripts, examples, tests): uv + Python 3.12, from the repo root
+uv pip install -e ".[dev,science]"    # or `make install-dev`
 ```
 
 ### Docker Images
 The Neuron container lineup changed: AWS discontinued the `pytorch-training-neuronx` image in 2.31.0
 and `pytorch-inference-neuronx` in 2.32.0. 2.33 DLCs are published on **Ubuntu 26.04 only**, and the
-new torch-neuronx images ship PyTorch 2.14 with TorchTitan (that's the TorchNeuron backend, not the
-XLA path). Look up the current image for your region in the
+new torch-neuronx images ship PyTorch 2.14 with TorchTitan: the TorchNeuron backend this tutorial
+defaults to. Look up the current image for your region in the
 [AWS Deep Learning Containers reference](https://github.com/aws/deep-learning-containers/blob/master/available_images.md#neuron-containers)
-rather than hardcoding a tag. For this tutorial's XLA examples, use a DLAMI (below).
+rather than hardcoding a tag. For the optional XLA path, use a DLAMI (below).
 TensorFlow Neuron containers are no longer produced.
 
 **DLAMI note (verified 2026-10-20):** the *multi-framework* Neuron DLAMI
 (`/aws/service/neuron/dlami/multi-framework/ubuntu-24.04/latest/image_id`) tracks the latest SDK
-(2.33.0). The single-framework `pytorch-2.9` DLAMI still lagged at 2.31.15.
+(2.33.0). It ships the TorchNeuron venv `/opt/aws_neuronx_venv_torch_neuronx_2_14_0` but no
+PyTorch 2.9/XLA venv (as of the Oct 2026 Trn2 validation runs). For XLA, use the single-framework `pytorch-2.9` DLAMI
+(`/aws/service/neuron/dlami/pytorch-2.9/ubuntu-24.04/latest/image_id`), which still lagged at 2.31.15,
+or let the validation harness build an XLA venv with `--create-venv`.
+`scripts/ephemeral_instance.py` resolves the right one from SSM (multi-framework for Trn2/Trn3,
+PyTorch 2.9 for Trn1/Inf2).
 
 ## 🔬 Performance & Cost (illustrative)
 
@@ -307,6 +366,11 @@ TensorFlow Neuron containers are no longer produced.
 | **GPT-2** | ~hundreds of tokens/sec | Depends on seq length |
 | **ResNet-50** | ~1k+ images/sec | Vision baseline |
 
+One measured point on `trn2.3xlarge` (not illustrative): the NER example (`bert-base-cased`, batch 32,
+seq 64, one logical NeuronCore, Neuron 2.33) ran at a warm steady state of 199.5 samples/s on eager
+TorchNeuron, 228.5 on PyTorch/XLA and 31 with `torch.compile`. See
+[Running on TorchNeuron](docs/main_tutorial_doc.md#running-on-torchneuron).
+
 ### Cost (estimate from published pricing)
 Estimate cost as `instance $/hr × hours`. Use current spot/on-demand prices from the
 [EC2 pricing pages](https://aws.amazon.com/ec2/pricing/) — do not rely on the static figures that
@@ -317,7 +381,7 @@ previously appeared here.
 | Area | Now (October 2026) | Next |
 |------|-----------------|------|
 | **Neuron SDK** | 2.33.0 | Rolling ~monthly releases |
-| **PyTorch backend** | PyTorch/XLA 2.9 (all Trainium; this tutorial) + TorchNeuron 2.13/2.14 public beta (Trn2/Trn3) | XLA inference ends on Trn2/Trn3 in 2.34; no TorchNeuron GA date announced |
+| **PyTorch backend** | TorchNeuron 2.13/2.14, public beta (Trn2/Trn3; this tutorial's default) + PyTorch/XLA 2.9 (all Trainium; optional here, the only path on Trn1) | XLA inference ends on Trn2/Trn3 in 2.34; no TorchNeuron GA date announced |
 | **Inference serving** | vLLM Neuron 0.29 (`torch.compile` by default); NxD Inference in maintenance | NxD Inference APIs end on Trn2/Trn3 in 2.34 |
 | **Hardware** | Trn2 GA, Trn3 preview | Trn3 broader availability |
 
@@ -335,25 +399,24 @@ previously appeared here.
 
 ### Recommended Development Stack
 ```bash
-# Create virtual environment
-python3.11 -m venv neuron-env
-source neuron-env/bin/activate
+# uv + Python 3.12 (pinned in .python-version), from the repo root
+uv python install 3.12
+uv venv
+uv pip install -e ".[dev,science]"    # or `make install-dev`
 
-# Install exact tested versions
-pip install -r requirements-exact.txt
+# On a Neuron instance, add a Neuron stack (TorchNeuron by default; see Installation above)
+make install-neuron                   # or: make install-neuron-xla (PyTorch/XLA, Trn1)
 
 # Verify installation
 python -c "import torch_neuronx; print('Neuron version:', torch_neuronx.__version__)"
 ```
 
-### VS Code Configuration (Tested)
+### VS Code Configuration
 ```json
 {
-    "python.defaultInterpreterPath": "./neuron-env/bin/python",
-    "python.linting.enabled": true,
-    "python.linting.flake8Enabled": true,
-    "python.formatting.provider": "black",
-    "python.testing.pytestEnabled": true
+    "python.defaultInterpreterPath": "./.venv/bin/python",
+    "python.testing.pytestEnabled": true,
+    "[python]": { "editor.defaultFormatter": "charliermarsh.ruff" }
 }
 ```
 
@@ -368,5 +431,6 @@ python -c "import torch_neuronx; print('Neuron version:', torch_neuronx.__versio
 ---
 
 **Sourcing**: Versions and platform direction in this file reflect the AWS Neuron release notes and
-"What's New" page as of **2026-10-20**. Treat performance/cost tables as planning estimates, not
+"What's New" page as of **2026-10-20**. The switch to TorchNeuron as this tutorial's default path dates
+from **2026-11-29** ([#121](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/121)). Treat performance/cost tables as planning estimates, not
 measured benchmarks. Re-check the live release notes before pinning a production environment.

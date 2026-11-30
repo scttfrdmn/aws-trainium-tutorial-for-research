@@ -9,30 +9,42 @@
 
 A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This tutorial provides what researchers and organizations need to leverage AWS Neuron hardware for cost-effective ML research and production deployment.
 
-> ✅ **Hardware-validated on real Trainium** (PyTorch 2.9 / XLA): **6 single-device examples
-> auto-validated on `trn1.2xlarge` on Neuron 2.33** (each with a captured provenance artifact; SDK
-> 2.33.38, torch-neuronx 2.9.0.2.15, neuronx-cc 2.28), **4 of those 6 also passed on `trn2.3xlarge`** on
-> the same XLA path (`cv_utilization_spike` and `antibody_affinity_slm` did not), **plus multi-process
-> examples** (`qwen3_lora`, `ddp_ner`, `tp_full_finetune`) validated by manual `torchrun` launch
-> (`ddp_ner` on both `trn1.2xlarge` and `trn2.3xlarge`) — see [`VALIDATED.md`](VALIDATED.md). Every performance number traces to a real run; nothing is hand-typed.
-> (One example, the satellite CNN, is slow to *compile* the first time — Trainium compiles your whole
-> model before running it, unlike a GPU. That first-compile cost and how to make it one-time is a core
-> lesson, explained in the [CUDA→Neuron chapter](docs/main_tutorial_doc.md#cuda-migration).)
+> ✅ **Hardware-validated on real Trainium.** On the default path, **TorchNeuron**, **5 of the 6
+> single-device examples are auto-validated on `trn2.3xlarge`** (Neuron SDK 2.33.38, torch-neuronx
+> 2.14.3.0.1), each with a captured provenance artifact. `antibody_affinity_slm` stays unvalidated until
+> its fp32 5-seed sweep runs under the harness (a manual fp32 run gave Spearman 0.430±0.091). On the
+> optional **PyTorch/XLA** path (torch-neuronx 2.9.0.2.15) **all 6 are validated** across `trn1.2xlarge`
+> and `trn2.3xlarge`. The **multi-process examples** (`qwen3_lora`, `ddp_ner`, `tp_full_finetune`) are
+> validated by manual `torchrun` launch: `ddp_ner` runs native DDP on TorchNeuron, and the two
+> optimum-neuron examples are XLA-only. See [`VALIDATED.md`](VALIDATED.md). Every performance number
+> traces to a real run; nothing is hand-typed.
+> (Compile cost works differently on the two paths. PyTorch/XLA compiles the whole model graph before it
+> runs, unlike a GPU, so the satellite CNN's first run on `trn1.2xlarge` spent ~40 min compiling. Eager
+> TorchNeuron compiles each op, and each new shape, the first time it sees it. That's a core lesson,
+> explained in the [CUDA→Neuron chapter](docs/main_tutorial_doc.md#cuda-migration).)
 
-> ### 📅 Status as of October 2026
+> ### 📅 Status as of November 2026
 >
-> This tutorial targets **Neuron SDK 2.33.0** (released October 19, 2026) and **PyTorch 2.9** on the
-> **PyTorch/XLA** path (`torch_xla`, `xm.xla_device()`, `xm.mark_step()`). That path uses the same
-> `torch-neuronx 2.9.0.2.15` build from 2.31 through 2.33, runs on every Trainium generation including
-> Trn1, and is what every example here uses. Things to keep in mind:
+> This tutorial targets **Neuron SDK 2.33.0** (released October 19, 2026). Its default path is
+> **TorchNeuron**, AWS's native PyTorch backend (`torch-neuronx` 2.14, PyTorch 2.14): Trainium is an
+> ordinary PyTorch device (`.to("neuron")`, eager), with optional `torch.compile(backend="neuron")`.
+> Every example defaults to `device="auto"`, which picks TorchNeuron if it's available, else
+> PyTorch/XLA, else CPU, and prints one line saying which ran. Things to keep in mind:
 >
-> - **TorchNeuron is in public beta.** In 2.33 AWS shipped a native PyTorch backend (`torch-neuronx`
->   2.13 / 2.14: eager `.to("neuron")` and `torch.compile(backend="neuron")`) as a **public beta on
->   Trn2/Trn3 only**. AWS's docs present it as the future path and call PyTorch/XLA *legacy*, and PyTorch
->   2.9 is the last XLA version. **This tutorial treats TorchNeuron as beta and keeps XLA as its path
->   until TorchNeuron is GA.** XLA is also the only path on Trn1. Some examples have an opt-in
->   TorchNeuron backend for experimenting; see [XLA vs TorchNeuron](VERSION_MATRIX.md#-the-pytorch-path-xla-today)
->   and [Trying TorchNeuron](docs/main_tutorial_doc.md#trying-torchneuron).
+> - **TorchNeuron is AWS public beta** as of Neuron 2.33, and runs on **Trn2/Trn3 only**. This tutorial
+>   defaults to it anyway, for four reasons. AWS's docs present it as the future path and call
+>   PyTorch/XLA *legacy*. PyTorch 2.9 is the last XLA release. In Neuron 2.34, PyTorch/XLA inference and
+>   the NxD Inference APIs end on Trn2/Trn3. And eager `.to("neuron")` is the closest thing to
+>   CUDA-style PyTorch. The measured costs: warm NER throughput was 199.5 samples/s on eager
+>   TorchNeuron vs 228.5 on PyTorch/XLA, at about the same F1; eager mode compiles per op and per shape on first
+>   use; and the S3 compile cache (`NEURON_COMPILE_CACHE_URL`) had no effect on TorchNeuron. See
+>   [TorchNeuron vs XLA](VERSION_MATRIX.md#-the-pytorch-path-torchneuron-by-default-xla-optional) and
+>   [Running on TorchNeuron](docs/main_tutorial_doc.md#running-on-torchneuron).
+> - **PyTorch/XLA is optional** (`torch_xla`, `xm.xla_device()`, `xm.mark_step()`; the same
+>   `torch-neuronx 2.9.0.2.15` build from 2.31 through 2.33). Select it with `device="xla"` (or an
+>   example's env override, e.g. `NER_DEVICE=xla`). It's the only path on **Trn1**, and it's still
+>   required by the optimum-neuron examples (`qwen3_lora`, `tp_full_finetune`), the Inf2 serving step of
+>   the train→serve pipeline (`torch_neuronx.trace`), and the satellite example's `torchrun` path.
 > - **Trainium is now the path for both training and inference.** AWS has not announced an Inferentia3. NxD Inference **dropped Inf2/Trn1 in Neuron 2.29**, and in **2.34 the NxD Inference APIs and PyTorch/XLA inference end on Trn2/Trn3**: AWS's replacements for Trn2/Trn3 serving (**vLLM Neuron** for LLMs, TorchNeuron + `torch.compile`) are both still **beta** as of 2.33. Inferentia2 remains GA and useful for cost-optimized, latency-sensitive, smaller-model inference, but new work should generally target **Trainium2 (Trn2)**. See the [Inferentia decision guide](VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference).
 
 ## Key Features
@@ -63,16 +75,28 @@ Pick the path that matches your goal — they differ by an order of magnitude in
 | Path | What you do | Time | AWS cost* |
 |---|---|---|---|
 | **Read + laptop smoke tests** | Read the core docs; run each example's CPU `*_SMOKE` path on your laptop (proves the code, no Trainium) | **~3–4 hrs** | **$0** |
-| **Guided hands-on** | The above **+ launch one `trn1.2xlarge`** and run 2–3 examples end-to-end on real hardware | **~half a day** | **~$1–3** |
-| **Full hardware lab** | Run **all** examples on Trainium, including the multi-core (`qwen3_lora`, `ddp_ner`) and train→serve pipeline | **~1–2 days** (mostly unattended) | **~$10–25** |
+| **Guided hands-on, Trn2** (default path) | The above **+ one `trn2.3xlarge` in an EC2 Capacity Block**; run 2–3 examples end-to-end on TorchNeuron | **~half a day** (inside the block) | **one prepaid block, ~$32–54** |
+| **Guided hands-on, Trn1** (cheaper) | The above **+ one `trn1.2xlarge` on spot**; run 2–3 examples on PyTorch/XLA (`device="auto"` picks it there) | **~half a day** | **~$1–3** |
+| **Full hardware lab** | Run **all** examples on Trainium, including the multi-core (`qwen3_lora`, `ddp_ner`) and train→serve pipeline | **~1–2 days** (mostly unattended) | **~$10–25 on Trn1**; on Trn2, one or two prepaid Capacity Blocks |
 
 \* `trn1.2xlarge` is ≈ **$0.40/hr spot / ~$1.34/hr on-demand** (us-east/us-west, illustrative — confirm
-current pricing). Auto-terminating scripts + budget alerts (Quick Start steps 1–2) keep this bounded.
+current pricing). For `trn2.3xlarge`, spot and on-demand never had capacity in our tests (Oct 2026), but
+EC2 Capacity Blocks did, at about **$32–54 per block, prepaid and non-refundable**; see
+[Using Trn2](docs/quick-start.md#using-trn2). Auto-terminating scripts + budget alerts (Quick Start
+steps 1–2) keep this bounded.
 
-**Expect the wall-clock to be *compile*-dominated, not compute-dominated** — that's the tutorial's
-central lesson, not a bug. A first run pays an ahead-of-time compile (minutes for small models,
-**~40 min for the satellite CNN** on the small box); an **S3 compile cache** makes it a one-time cost,
-so warm re-runs finish in **~1–2 min**. Budget generously for your *first* launch, then it's fast.
+**Expect compile time to matter, especially on a first run.** That's a central lesson of the tutorial,
+not a bug, and it plays out differently on the two paths:
+- **PyTorch/XLA** pays an ahead-of-time compile of the whole graph (minutes for small models, **~40 min
+  for the satellite CNN** on `trn1.2xlarge`). An **S3 compile cache** makes it a one-time cost, so warm
+  re-runs finish in **~1–2 min**.
+- **TorchNeuron** in eager mode compiles each op, and each new input shape, the first time it sees it.
+  In the harness, the five validated TorchNeuron defaults (eager, except `cv_utilization_spike`, which
+  uses `torch.compile`) each took **106–256 s** of wall clock on `trn2.3xlarge`. The S3 cache lesson is
+  XLA-only: `NEURON_COMPILE_CACHE_URL` had no effect on TorchNeuron in our tests.
+  `torch.compile(backend="neuron")` compiles whole graphs, and a cold NER run with it took **49 min**.
+
+Budget generously for your *first* launch.
 
 ## Start here (reading order)
 
@@ -104,11 +128,17 @@ aws sso login --profile research && export AWS_PROFILE=research
 # 2. Create budget alerts (--email is required — alerts are time-sensitive)
 python scripts/setup_budget.py --limit 500 --email your-email@university.edu
 
-# 3. Launch an ephemeral, auto-terminating instance
+# 3. Launch an ephemeral, auto-terminating trn2.3xlarge (TorchNeuron) inside an EC2 Capacity
+#    Block you've bought: pass the block's region and reservation ID (see "Using Trn2" in
+#    docs/quick-start.md for how to find and buy one)
 python scripts/ephemeral_instance.py \
     --name "bert-test" \
-    --instance-type "trn1.2xlarge" \
+    --instance-type "trn2.3xlarge" \
+    --region ap-southeast-4 \
+    --capacity-reservation-id cr-... \
     --max-hours 4
+#    ...or the cheaper PyTorch/XLA alternative, on spot (no Capacity Block needed):
+#    python scripts/ephemeral_instance.py --name "bert-test" --instance-type "trn1.2xlarge" --max-hours 4
 
 # 4. Monitor costs (console summary + ml_costs.png)
 python scripts/cost_monitor.py
@@ -116,9 +146,14 @@ python scripts/cost_monitor.py
 python scripts/cost_monitor.py --json monitoring/cost_report.json
 ```
 
-`trn1.2xlarge` is the recommended starting instance: cheap, usually available, and the XLA path used
-throughout. Want Trainium2? Trn2 capacity is scarce and usually needs an EC2 Capacity Block; see
-[Using Trn2](docs/quick-start.md#using-trn2).
+`trn2.3xlarge` is the default starting instance: one Trainium2 chip running TorchNeuron, the path every
+example's `device="auto"` takes first. Trn2 capacity is scarce: in our tests spot and on-demand never
+had it, so plan on an EC2 Capacity Block (prepaid). The instance ends at `--max-hours` or ~30 min before
+the block ends, whichever comes first. Without a reservation, a Trn2 launch usually fails on capacity
+and the script prints how to find and buy a block. See [Using Trn2](docs/quick-start.md#using-trn2).
+`trn1.2xlarge` is the cheaper alternative and is usually available on spot. It runs PyTorch/XLA
+(TorchNeuron doesn't run on Trn1), and `device="auto"` picks XLA there. Either way the script
+resolves the current Neuron DLAMI from SSM and activates its venv.
 
 ## Repository Structure
 
@@ -129,7 +164,7 @@ aws-trainium-tutorial-for-research/
 ├── scripts/                           # Utility scripts (budget, ephemeral instance, monitor)
 ├── validation/                        # Hardware-validation harness + provenance artifacts
 ├── examples/
-│   ├── use_cases/                    # biomedical_ner, satellite_landcover, cv_utilization_spike, distill/antibody/crystal SLMs, qwen3_lora (all hardware-validated)
+│   ├── use_cases/                    # biomedical_ner, satellite_landcover, cv_utilization_spike, distill/antibody/crystal SLMs, qwen3_lora (hardware status in VALIDATED.md)
 │   ├── complete_workflow/            # Trainium → Inferentia pipeline
 │   ├── debugging/ · distributed/     # failure walkthrough; DDP / tensor-parallel examples
 │   └── _legacy/                      # older templates (deployment, integration, …), not maintained
@@ -143,17 +178,22 @@ aws-trainium-tutorial-for-research/
 ### Biomedical NER fine-tune — ⭐ hardware-validated
 
 The reference example: a real disease-NER fine-tune on the NCBI-disease corpus, **validated on a
-real `trn1.2xlarge`** (`eval_f1 = 0.846` — see [`VALIDATED.md`](VALIDATED.md)). It's the model the
-other examples aim to match: real data, honest metrics, the Trainium-native lessons baked in.
+real `trn2.3xlarge` on TorchNeuron** (`eval_f1 = 0.850 ± 0.005`, n=4 seeds) and on the optional
+PyTorch/XLA path (`eval_f1 = 0.848` on `trn1.2xlarge`); see [`VALIDATED.md`](VALIDATED.md). It's the
+model the other examples aim to match: real data, honest metrics, the Trainium-native lessons baked in.
 
 ```bash
 # Laptop smoke test (CPU, proves the code path — F1 will be near zero on the tiny 1-epoch
-# subset; this checks plumbing, NOT accuracy. The 0.846 above is the full Trainium run):
+# subset; this checks plumbing, NOT accuracy. The 0.850 above is the full Trainium run):
 NER_SMOKE=1 python examples/use_cases/biomedical_ner.py
 
-# Real run — execute this ON a Trainium instance / DLAMI (it reaches eval_f1 = 0.846).
-# Off-Trainium it silently falls back to a slow full CPU run, so only run it on a Neuron box:
+# Real run — execute this ON a Trainium instance / DLAMI (on trn2.3xlarge it reaches eval_f1 ≈ 0.85).
+# device="auto" takes TorchNeuron, else PyTorch/XLA, else CPU, and prints which. Off-Trainium that
+# means a slow full CPU run (`device=auto -> cpu`), so only run it on a Neuron box:
 python examples/use_cases/biomedical_ner.py
+
+# Force the optional PyTorch/XLA path (needs the XLA venv; automatic on Trn1):
+NER_DEVICE=xla python examples/use_cases/biomedical_ner.py
 ```
 
 See [`examples/use_cases/biomedical_ner.md`](examples/use_cases/biomedical_ner.md) and the
@@ -163,8 +203,10 @@ See [`examples/use_cases/biomedical_ner.md`](examples/use_cases/biomedical_ner.m
 
 [`examples/complete_workflow/trainium_to_inferentia_pipeline.py`](examples/complete_workflow/trainium_to_inferentia_pipeline.py)
 shows the full lifecycle — train on Trainium (XLA path), then compile the trained model for
-Inferentia serving — with real `run_instances` calls, runtime DLAMI resolution, and auto-termination.
-It's a teaching template (edit the S3 bucket; it's not a hardened service).
+Inferentia serving with `torch_neuronx.trace` — with real `run_instances` calls, runtime DLAMI
+resolution, and auto-termination. It uses PyTorch/XLA throughout, because Inf2 serving needs it; it
+doesn't use the TorchNeuron default. It's a teaching template (edit the S3 bucket; it's not a hardened
+service).
 
 ### Advanced NKI Development
 
@@ -217,9 +259,12 @@ def flash_attention_kernel(q_tensor, k_tensor, v_tensor, scale):
    uv pip install -e ".[dev,science]"  # dev tooling + the science deps the examples need
                                        # (rasterio, pymatgen, biopython, …). `make install-dev` is equivalent.
 
-   # Neuron wheels come from the AWS Neuron index (run on a Neuron instance/DLAMI):
-   uv pip install torch-neuronx neuronx-cc \
-       --extra-index-url https://pip.repos.neuron.amazonaws.com
+   # Neuron wheels come from the AWS Neuron index (run on a Neuron instance, not your laptop).
+   # On a Neuron DLAMI it's simpler to activate the bundled venv, e.g. TorchNeuron on the 2.33
+   # multi-framework DLAMI: source /opt/aws_neuronx_venv_torch_neuronx_2_14_0/bin/activate
+   make install-neuron        # TorchNeuron (default; Trn2/Trn3): torch-neuronx==2.14.*, neuronx-cc==2.*, nki
+   # ...or, in a separate venv, the optional PyTorch/XLA stack (Trn1; optimum-neuron examples):
+   # make install-neuron-xla  # torch-neuronx==2.9.*, neuronx-cc==2.*
    ```
 
 3. **Configure AWS**:
