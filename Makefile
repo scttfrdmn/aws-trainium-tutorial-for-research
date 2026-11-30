@@ -1,4 +1,4 @@
-.PHONY: install install-dev install-neuron test test-unit test-integration test-fast coverage lint format pre-commit clean build help
+.PHONY: install install-dev install-neuron install-neuron-xla test test-unit test-integration test-fast coverage lint format pre-commit clean build help
 
 # Use uv when available, falling back to python3 -m pip. uv is the recommended workflow.
 PYTHON := python3
@@ -31,14 +31,31 @@ else
 endif
 	pre-commit install
 
-install-neuron: ## Install Neuron SDK components (run on a Neuron instance/DLAMI)
-	@echo "Installing Neuron SDK from the AWS Neuron pip index..."
+# Neuron SDK 2.33 pins. TorchNeuron (torch-neuronx 2.14, `device="neuron"`) is the default path and
+# a public beta on Trn2/Trn3 only. PyTorch/XLA (torch-neuronx 2.9) is optional there and the only path
+# on Trn1/Inf2. On a Neuron DLAMI, activate its bundled venv instead of installing:
+#   TorchNeuron: /opt/aws_neuronx_venv_torch_neuronx_2_14_0  (multi-framework DLAMI)
+#   XLA:         /opt/aws_neuronx_venv_pytorch_2_9*          (PyTorch 2.9 DLAMI)
+# The CPU torch index keeps pip from pulling multi-GB CUDA torch wheels. uv's default first-index
+# strategy can strand packages on one index, so ask it to match pip and pick the best version.
+NEURON_PIP_INDEXES := --extra-index-url https://pip.repos.neuron.amazonaws.com --extra-index-url https://download.pytorch.org/whl/cpu
+TORCHNEURON_PKGS := "torch-neuronx==2.14.*" "neuronx-cc==2.*" nki
+NEURON_XLA_PKGS := "torch-neuronx==2.9.*" "neuronx-cc==2.*"
 ifeq ($(UV),)
-	$(PYTHON) -m pip install torch-neuronx neuronx-cc --extra-index-url https://pip.repos.neuron.amazonaws.com
+NEURON_PIP := $(PYTHON) -m pip install
 else
-	uv pip install torch-neuronx neuronx-cc --extra-index-url https://pip.repos.neuron.amazonaws.com
+NEURON_PIP := uv pip install --index-strategy unsafe-best-match
 endif
-	@echo "✅ Neuron SDK installed"
+
+install-neuron: ## Install TorchNeuron (default; Trn2/Trn3, beta; standalone wheels need Ubuntu 26.04)
+	@echo "Installing TorchNeuron (torch-neuronx 2.14) from the AWS Neuron pip index..."
+	$(NEURON_PIP) $(TORCHNEURON_PKGS) $(NEURON_PIP_INDEXES)
+	@echo "✅ TorchNeuron installed (check: python -c 'import torch; print(torch.neuron.is_available())')"
+
+install-neuron-xla: ## Install PyTorch/XLA torch-neuronx 2.9 (the only path on Trn1/Inf2)
+	@echo "Installing PyTorch/XLA (torch-neuronx 2.9) from the AWS Neuron pip index..."
+	$(NEURON_PIP) $(NEURON_XLA_PKGS) $(NEURON_PIP_INDEXES)
+	@echo "✅ PyTorch/XLA Neuron stack installed"
 
 test: ## Run the test suite off-hardware (same selection as CI)
 	$(RUN) pytest -m "not aws and not neuron"

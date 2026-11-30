@@ -80,7 +80,7 @@ def create_research_budget(
 
     Note:
         The budget filters specifically for "Amazon Elastic Compute Cloud - Compute"
-        which includes Trainium (trn1.*) and Inferentia (inf1.*, inf2.*) instances.
+        which includes Trainium (trn1.*, trn2.*) and Inferentia (inf1.*, inf2.*) instances.
         Data transfer and storage costs are not included but typically represent
         <10% of ML research costs.
     """
