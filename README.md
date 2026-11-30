@@ -59,7 +59,7 @@ A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This
 ## Cost Savings
 
 - **Training**: 30-75% savings vs comparable NVIDIA GPU instances
-- **Inference**: substantial savings with spot instances on Inf2/Trn2
+- **Inference**: substantial savings with spot instances on Inf2 (Trn2 spot capacity was never available in our tests; see [Using Trn2](docs/quick-start.md#using-trn2))
 - **Example**: Llama 2 7B training - ~$144 (Trainium2) vs ~$295 (H100)
 
 > ⚠️ **On the numbers in this tutorial:** cost figures are illustrative estimates based on

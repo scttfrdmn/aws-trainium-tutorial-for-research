@@ -23,7 +23,9 @@ and scripts linked below — those topics live in dedicated, maintained files ra
 
 ---
 
-## 1. Introduction & Prerequisites {#introduction}
+<a id="introduction"></a>
+
+## 1. Introduction & Prerequisites
 
 ### Who This Tutorial Is For
 This tutorial is designed for academic researchers who:
@@ -87,7 +89,9 @@ Concrete, checkable outcomes — by the end of this tutorial you can:
 
 ---
 
-## 2. FinOps First: Cost Control from Day One {#finops-first}
+<a id="finops-first"></a>
+
+## 2. FinOps First: Cost Control from Day One
 
 ### The #1 Rule: Nothing Runs Permanently
 
@@ -120,7 +124,9 @@ credentials.
 
 ---
 
-## 3. AWS Fundamentals for ML Researchers {#aws-fundamentals}
+<a id="aws-fundamentals"></a>
+
+## 3. AWS Fundamentals for ML Researchers
 
 ### Essential AWS Concepts (15-minute crash course)
 
@@ -135,7 +141,9 @@ credentials.
 
 ---
 
-## 4. Understanding AWS ML Chips vs NVIDIA GPUs {#chip-comparison}
+<a id="chip-comparison"></a>
+
+## 4. Understanding AWS ML Chips vs NVIDIA GPUs
 
 ### Comprehensive Performance Comparison
 
@@ -187,7 +195,9 @@ Launch one with `--instance-type trn1.2xlarge`; the script then picks the PyTorc
 
 ---
 
-## 5. Migrating from CUDA to Neuron {#cuda-migration}
+<a id="cuda-migration"></a>
+
+## 5. Migrating from CUDA to Neuron
 
 > **Note (November 2026):** this chapter teaches **TorchNeuron**, AWS's native PyTorch backend
 > (`torch-neuronx` 2.13 / 2.14, PyTorch 2.13 / 2.14). Trainium shows up as an ordinary `"neuron"`
@@ -412,7 +422,9 @@ compilation doesn't need a NeuronCore), and keep shapes static so you compile on
 
 ---
 
-## 6. Complete Trainium → Inferentia Workflow {#complete-workflow}
+<a id="complete-workflow"></a>
+
+## 6. Complete Trainium → Inferentia Workflow
 
 > **📌 2026 framing: "train on Trainium, serve on Inferentia" is now one option, not the default.**
 > AWS has not announced an Inferentia3, and NxD Inference **dropped Inf2/Trn1 support in Neuron
@@ -448,7 +460,9 @@ See `examples/complete_workflow/` for the full implementation.
 
 ---
 
-## 7. Advanced Patterns: NKI & Modern Architectures {#advanced-patterns}
+<a id="advanced-patterns"></a>
+
+## 7. Advanced Patterns: NKI & Modern Architectures
 
 > **Skip this section on a first read.** It previews advanced topics — custom NKI kernels (with
 > SBUF/PSUM and the systolic array, all defined in [novel kernels](novel_kernels_on_trainium.md)) and
@@ -647,7 +661,9 @@ class TrainiumDistributedTrainer:
 
 ---
 
-## 8. Compilation: why your first step takes forever (and how to tame it) {#compilation}
+<a id="compilation"></a>
+
+## 8. Compilation: why your first step takes forever (and how to tame it)
 
 The single biggest surprise for people coming from CUDA is **compilation time**. Whichever PyTorch
 path you use, the Neuron compiler (`neuronx-cc`) turns work into a NEFF (Neuron Executable File
@@ -724,7 +740,9 @@ This is very different from eager CUDA execution, where every op already has a p
 > progress, you are almost certainly recompiling every step. Fix the shapes first; on XLA, then
 > warm the cache.
 
-## 9. The Neuron simulator / NKI simulation: what it can and can't do {#simulator}
+<a id="simulator"></a>
+
+## 9. The Neuron simulator / NKI simulation: what it can and can't do
 
 You do **not** need a Trainium/Inferentia instance to start developing — especially for custom
 **NKI** kernels. NKI provides a **simulation mode** that runs a kernel on CPU using NumPy semantics
