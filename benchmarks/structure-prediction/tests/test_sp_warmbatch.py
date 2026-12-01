@@ -30,7 +30,15 @@ def test_assign_longest_first_balances():
 
 def test_cpu_sets_disjoint():
     assert warmbatch.cpu_sets(4, 12) == ["0-2", "3-5", "6-8", "9-11"]
-    assert warmbatch.cpu_sets(8, 12) == [f"{i}-{i}" for i in range(8)]
+    assert warmbatch.cpu_sets(8, 12, layout="floor") == [f"{i}-{i}" for i in range(8)]
+    for layout in ("floor", "spread"):
+        sets = warmbatch.cpu_sets(8, 12, reserve=1, layout=layout)
+        cpus = [
+            c
+            for s in sets
+            for c in range(int(s.split("-")[0]), int(s.split("-")[1]) + 1)
+        ]
+        assert len(cpus) == len(set(cpus)) and min(cpus) == 1 and max(cpus) <= 11
 
 
 def test_order_from_timing_uses_execution_order():
@@ -152,8 +160,10 @@ def test_gpu_share_runs_concurrent_workers_on_one_gpu(tmp_path, monkeypatch):
 
 
 def test_cpu_layout_and_config_passthrough(tmp_path):
-    # #114: floor leaves 4 of 12 vCPUs idle at 8 workers; spread uses all of them
-    assert warmbatch.cpu_sets(8, 12) == [f"{i}-{i}" for i in range(8)]
+    # #114: floor leaves 4 of 12 vCPUs idle at 8 workers; spread (the default) uses all of them
+    assert warmbatch.cpu_sets(8, 12, layout="floor") == [f"{i}-{i}" for i in range(8)]
+    assert warmbatch.cpu_sets(8, 12) == warmbatch.cpu_sets(8, 12, layout="spread")
+    assert warmbatch.cpu_sets(4, 12) == warmbatch.cpu_sets(4, 12, layout="floor")
     assert warmbatch.cpu_sets(8, 12, layout="spread") == [
         "0-1",
         "2-3",

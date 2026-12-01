@@ -473,8 +473,9 @@ def main(argv: Sequence[str] | None = None, executor: Executor = execute) -> int
         )  # fmt: skip
     pd.add_argument("--atom-graph-break", type=int, choices=(0, 1))
     pw.add_argument(
-        "--cpu-layout", choices=("floor", "spread"), default="floor",
-        help="neuron worker CPU sets: floor (default, remainder idle) or spread (#114)",
+        "--cpu-layout", choices=("floor", "spread"), default="spread",
+        help="neuron worker CPU sets: spread (default, every CPU used) or floor (remainder idle; "
+        "the layout of rows measured before #114)",
     )  # fmt: skip
     pw.add_argument(
         "--gpu-share",
