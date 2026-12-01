@@ -56,7 +56,7 @@ show off "the shape the hardware wants" from the [utilization spike](cv_utilizat
 | # | Example | Domain | Teaches | Status |
 |---|---|---|---|---|
 | 6 | [Distill NER → SLM](distill_ner_slm.py) | NLP / distillation | knowledge distillation (KL+CE, temperature); student F1 vs teacher at N× compression | ✅ validated: TorchNeuron (trn2.3xlarge, student F1 0.588); XLA (student F1 0.573 on trn1.2xlarge and trn2.3xlarge) |
-| 7 | [Antibody affinity SLM](antibody_affinity_slm.py) | Protein / drug discovery | ESM-2 protein LM → binding-affinity regression on real antibody sequences (Spearman) | ⚠️ TorchNeuron unvalidated: the fp32 default awaits a harness 5-seed sweep (bf16 failed the gate). ✅ XLA: 5-seed mean Spearman 0.41 (trn2.3xlarge) |
+| 7 | [Antibody affinity SLM](antibody_affinity_slm.py) | Protein / drug discovery | ESM-2 protein LM → binding-affinity regression on real antibody sequences (Spearman) | ✅ TorchNeuron (fp32): 5-seed mean Spearman 0.43 (trn2.3xlarge; bf16 failed the gate). ✅ XLA: 5-seed mean Spearman 0.41 (trn2.3xlarge) |
 | 8 | [Crystal-CIF SLM](crystal_cif_slm.py) | Materials science | CrystaLLM-style char GPT generating crystal structures from a composition (perplexity + pymatgen validity) | ✅ validated: TorchNeuron (trn2.3xlarge, gated `inv_val_perplexity` 0.577); XLA (0.576 on trn1.2xlarge and trn2.3xlarge) |
 
 Each has a companion `.md` with prerequisites, "what you'll learn," run instructions, and an honest

@@ -2,22 +2,27 @@
 
 This file is **generated** by `validation/render_status.py` from the provenance artifacts in `validation/results/`. Do not edit by hand. Each row reflects a real run on real Neuron hardware (or marks the example as not-yet-validated).
 
-_Last rendered: 2026-11-29_
+_Last rendered: 2026-12-01_
 
 ## TorchNeuron (default path; Trn2/Trn3)
 
 The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+, `device="neuron"`; public beta as of Neuron SDK 2.33). These are the runs the coverage line counts.
 
-**Coverage: 5/6 examples validated on hardware.**
+**Coverage: 6/6 examples validated on hardware.**
 
 | Example | Status | Instance | Neuron SDK | torch-neuronx | Key metric | Wall clock | Commit | When |
 |---------|--------|----------|-----------|---------------|-----------|-----------|--------|------|
+| `ner_biomedical` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_f1=0.8491 | 174.99s | 722bc2d | 2026-12-01 |
 | `ner_biomedical` | ✅ passed | trn2.3xlarge | — | 2.14.3.0.1+b1b6c66 | eval_f1=0.8491 | 245.01s | 504209b | 2026-10-26 |
 | `ner_biomedical` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_f1=0.8502±0.0052 (n=4) | 106.48s | 88b7edc | 2026-10-27 |
+| `satellite_landcover` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_acc=0.7500 | 82.01s | 722bc2d | 2026-12-01 |
 | `satellite_landcover` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_acc=0.7500 | 108.31s | 88b7edc | 2026-10-27 |
+| `cv_utilization_spike` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | vit_over_cnn_tflops=2.4900 | 235.62s | 722bc2d | 2026-12-01 |
 | `cv_utilization_spike` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | vit_over_cnn_tflops=2.3280 | 229.61s | 4417206 | 2026-10-29 |
+| `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | student_f1=0.5875 | 188.01s | 722bc2d | 2026-12-01 |
 | `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | student_f1=0.5875 | 198.16s | 88b7edc | 2026-10-27 |
-| `antibody_affinity_slm` | ⚠️ unvalidated | — | — | — | — | — | — | — |
+| `antibody_affinity_slm` | ✅ passed (mean) | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | spearman=0.4302±0.0912 (n=5, gate: mean) | 117.72s | 722bc2d | 2026-12-01 |
+| `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 168.13s | 722bc2d | 2026-12-01 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 255.84s | 88b7edc | 2026-10-27 |
 
 ### More TorchNeuron configurations

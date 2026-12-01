@@ -80,8 +80,8 @@ name:
   with `torch.compile` took 49 min (eval_f1 0.860).
 - **Compile cache:** `NEURON_COMPILE_CACHE_URL` had no effect on TorchNeuron, so the S3 compile-cache
   lesson applies to PyTorch/XLA only.
-- **Coverage:** 5 of the 6 single-device examples are validated on TorchNeuron; `antibody_affinity_slm`
-  waits on its fp32 5-seed sweep under the harness. All 6 are validated on PyTorch/XLA. See
+- **Coverage:** all 6 single-device examples are validated on TorchNeuron (`antibody_affinity_slm` on
+  its 5-seed mean, in fp32), and all 6 on PyTorch/XLA. See
   [`VALIDATED.md`](VALIDATED.md).
 
 **Which should you use?**
