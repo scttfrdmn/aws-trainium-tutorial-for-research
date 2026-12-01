@@ -12,10 +12,12 @@ from __future__ import annotations
 from typing import Any
 
 RESULT_SCHEMA = "sp-result/1.1"
-COST_SCHEMA = "sp-cost/1.2"
+COST_SCHEMA = "sp-cost/1.3"
 # 1.1 appends optional fields/columns (variant, max_msa_seqs, precision, dtype_audit; per-sample
 # and end-to-end batch cost columns). 1.0 documents remain valid. sp-cost/1.2 appends the
 # Capacity Block price basis, the price source and the accuracy-gate verdict (#75, #103).
+# sp-cost/1.3 appends the obtainable basis (on-demand where offered, else Capacity Block; spot is
+# never the headline: capacity is rarely or never there, and trn2 is Capacity-Block-only).
 RESULT_SCHEMAS = ("sp-result/1.0", RESULT_SCHEMA)
 
 BACKENDS = ("neuron", "gpu", "openfold-trt", "cpu")
@@ -107,6 +109,10 @@ COST_COLUMNS = (
     "dl_usd_per_sample_cb",
     "price_source",
     "accuracy_gate",
+    # 1.3
+    "obtainable_basis",
+    "dl_usd_per_structure_obtainable",
+    "dl_usd_per_sample_obtainable",
 )
 
 
