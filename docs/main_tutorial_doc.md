@@ -176,10 +176,9 @@ credentials.
 ### Which Trainium instance to start on
 
 **Start on `trn2.3xlarge`, on an EC2 Capacity Block.** It has 1 Trainium2 chip (4 logical
-NeuronCores at LNC=2, 96 GB HBM, 12 vCPU) and runs **TorchNeuron**, the tutorial's default path. Five
-of the six single-device examples pass on it under TorchNeuron. The sixth, antibody, passed its
-5-seed mean gate in fp32 in a manual run (Spearman 0.430 ± 0.091) and is waiting on the same sweep
-under the harness. See [`VALIDATED.md`](../VALIDATED.md). `trn2.48xlarge` has 16 chips. Two
+NeuronCores at LNC=2, 96 GB HBM, 12 vCPU) and runs **TorchNeuron**, the tutorial's default path. All six
+single-device examples pass on it under TorchNeuron (antibody on its 5-seed mean in fp32, Spearman
+0.430 ± 0.091). See [`VALIDATED.md`](../VALIDATED.md). `trn2.48xlarge` has 16 chips. Two
 cautions: Trn2 is offered in few regions, and in Sept–Oct 2026 our spot and on-demand requests never
 got capacity. EC2 Capacity Blocks for ML did work, and `scripts/ephemeral_instance.py` (which
 defaults to `trn2.3xlarge`) launches into one with `--capacity-reservation-id`. See

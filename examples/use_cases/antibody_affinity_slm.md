@@ -83,11 +83,12 @@ a single run clears the gate is mostly luck. The harness runs seeds 1–5 by def
 
 ### TorchNeuron (default path)
 
-⚠️ **Not yet validated by the harness.** The fp32 default has a 5-seed result from a manual run on a
-`trn2.3xlarge` (2026-11-01, issue #24): **Spearman 0.430 ± 0.091**, which clears the mean gate. It shows as unvalidated in [`/VALIDATED.md`](../../VALIDATED.md) until the same sweep runs under
-the harness (on a Trn2 instance, in the TorchNeuron venv:
-`python -m validation.run_on_hardware --in-instance --example antibody_affinity_slm`, which runs
-seeds 1–5).
+✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33.38, torch-neuronx 2.14.3, fp32):
+**Spearman 0.430 ± 0.091**, passing the 0.40 mean gate (seeds 1–5: 0.297, 0.479, 0.487, 0.375,
+0.513; two seeds miss 0.40 on their own, which is why the gate is a mean). The harness sweep on
+2026-12-01 reproduced the earlier manual run (issue #24) seed for seed. See
+[`/VALIDATED.md`](../../VALIDATED.md). To rerun on a Trn2 instance, in the TorchNeuron venv:
+`python -m validation.run_on_hardware --in-instance --example antibody_affinity_slm` (seeds 1–5).
 
 Why fp32: with bf16 autocast, the harness 5-seed sweep on the same instance type **failed**, at
 Spearman **0.354 ± 0.023** (`antibody_affinity_slm_bf16`, issue #24). The gap was consistent across

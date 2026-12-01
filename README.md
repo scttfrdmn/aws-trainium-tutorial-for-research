@@ -9,10 +9,10 @@
 
 A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This tutorial provides what researchers and organizations need to leverage AWS Neuron hardware for cost-effective ML research and production deployment.
 
-> ✅ **Hardware-validated on real Trainium.** On the default path, **TorchNeuron**, **5 of the 6
+> ✅ **Hardware-validated on real Trainium.** On the default path, **TorchNeuron**, **all 6
 > single-device examples are auto-validated on `trn2.3xlarge`** (Neuron SDK 2.33.38, torch-neuronx
-> 2.14.3.0.1), each with a captured provenance artifact. `antibody_affinity_slm` stays unvalidated until
-> its fp32 5-seed sweep runs under the harness (a manual fp32 run gave Spearman 0.430±0.091). On the
+> 2.14.3.0.1), each with a captured provenance artifact (`antibody_affinity_slm` on its 5-seed mean,
+> Spearman 0.430±0.091). On the
 > optional **PyTorch/XLA** path (torch-neuronx 2.9.0.2.15) **all 6 are validated** across `trn1.2xlarge`
 > and `trn2.3xlarge`. The **multi-process examples** (`qwen3_lora`, `ddp_ner`, `tp_full_finetune`) are
 > validated by manual `torchrun` launch: `ddp_ner` runs native DDP on TorchNeuron, and the two

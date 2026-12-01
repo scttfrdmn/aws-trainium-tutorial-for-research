@@ -10,6 +10,23 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Validated (TorchNeuron default path: 6/6 on trn2.3xlarge, #121)
+- **All 6 single-device examples pass on TorchNeuron under the harness.** That's trn2.3xlarge,
+  Neuron SDK 2.33.38, torch-neuronx 2.14.3, commit 722bc2d, on 2026-12-01, and every artifact
+  records `backend: neuron`.
+  - NER eval_f1 0.849 (175 s); satellite 0.75 (82 s).
+  - cv spike compiled 2.49 (236 s); distill 0.5875 (188 s); crystal inv_ppl 0.5766 (168 s).
+  - Antibody passed its 5-seed mean gate in fp32: Spearman 0.430 ± 0.091, reproducing the earlier
+    manual run seed for seed.
+  - The TorchNeuron smoke check passed. VALIDATED.md coverage is 6/6 (TorchNeuron) and 6/6 (XLA).
+- **The run used a borrowed slot on the trnsci trn2.3xlarge Capacity Block.**
+  - It ran in a private venv layered over the DLAMI's read-only TorchNeuron venv. Two setup lessons
+    from the first attempts:
+    - The layer needs `site.addsitedir`, because `torch_neuronx` is an editable install.
+    - The TorchNeuron venv's `bin` has to be on PATH for `neuronx-cc`.
+  - The harness exited 1 because two antibody seeds missed 0.40 on their own, even though the mean
+    passed (#144).
+
 ### Changed (docs: TorchNeuron first, PyTorch/XLA optional, #121)
 - **The docs lead with TorchNeuron.** That covers the README, VERSION_MATRIX, quick start, main
   tutorial, best practices, tools and debugging, and every example's page. PyTorch/XLA material is
