@@ -235,3 +235,15 @@ An x86 test (r7i.8xlarge, the same SDK 2.33.1 Neuron DLAMI, no Trainium) found w
 4. **Bootstrap on x86:** `run.sh` exports the compile-only variables for the import check, and takes ownership of the DLAMI venv and its `/source-repos` torch-neuronx when another user owns them.
 
 Block 1's `cache_hit_check` still measures the real hit rate. The remaining misses look like graphs whose branches depend on placeholder data.
+
+### Window 10 layout (coordinator, 2026-12-01)
+Planned to match window 9 exactly:
+- user `ubuntu`;
+- AMI ami-04d1699041ef4da6c, the SDK 2.33.1 DLAMI, in ap-southeast-4c;
+- the base venv at `/opt/aws_neuronx_venv_torch_neuronx_2_14_0`, read-only;
+- the lane dir `/home/ubuntu/agent-sp`, with a private venv at `/home/ubuntu/agent-sp/venv`.
+
+Warm off-box to match:
+- **work dir and venv:** `--work /home/ubuntu/agent-sp --private-venv`, on the same AMI ID (an x86 instance in ap-southeast-4) or the same DLAMI build;
+- **fork install:** the fork at the pinned SHA, installed into that venv by `setup.sh`;
+- **tuned runs:** use the installed fork with flags set, never a second checkout on `PYTHONPATH`.

@@ -18,7 +18,7 @@ mode: exclusive
 deadline: ${SP_DEADLINE}             # before the TTL end: ttl 8h -> run.sh --deadline +450m (from boot)
 margin_min: 20
 kill_margin_min: 10
-work: ${SP_WORK:-/home/ubuntu/sp-campaign}   # same path as the trn2 box: paths may reach keys
+work: ${SP_WORK:-/home/ubuntu/agent-sp}   # MUST equal the trn2 box's work dir AND venv mode (run.sh --private-venv): keys include paths
 s3_prefix: ${SP_S3_PREFIX}
 neff_prefix: ${SP_NEFF_PREFIX}
 msa_prefix: ${SP_MSA_PREFIX}

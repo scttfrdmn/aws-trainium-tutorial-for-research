@@ -16,7 +16,7 @@ mode: ${SP_MODE:-exclusive}
 deadline: ${SP_DEADLINE}            # the block end (11:30 UTC for Capacity Blocks)
 margin_min: 45                       # never start a stage that can't finish by deadline - 45 min
 kill_margin_min: 10                  # no step runs past deadline - 10 min
-work: ${SP_WORK:-/home/ubuntu/sp-campaign}
+work: ${SP_WORK:-/home/ubuntu/agent-sp}   # window 10 = window 9 layout (coordinator, 2026-12-01): private venv {work}/venv
 s3_prefix: ${SP_S3_PREFIX}           # results, stages.json, logs
 neff_prefix: ${SP_NEFF_PREFIX}       # NEFF archives (restored first, archived last)
 msa_prefix: ${SP_MSA_PREFIX}         # the published MSAs (bootstrap syncs them)
