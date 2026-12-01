@@ -33,6 +33,14 @@ Definitions (fixed with the schema; later phases append rows, never redefine col
   model load inside the directory run, MSA, compile-cache restore; `harness.stages`) amortised
   over the directory run's targets, the same way on every platform; start-up is never billed
   per structure. One-time setup stages are reported but billed only with --bill-setup.
+* 1.3, the obtainable basis (the headline): what the capacity can actually be bought at. That
+  is on-demand where the instance type offers it, else the Capacity Block effective rate
+  (trn2.3xlarge has no on-demand and is rented only as Capacity Blocks). Spot is never the
+  headline: spot capacity for these types is rarely (g7e) or never (trn2) there. On a
+  Capacity-Block-only type the spot columns are left empty. A Capacity Block is paid upfront
+  for the whole block, so its per-structure figure assumes full use; `comparison()` reports
+  the utilisation above which a Capacity Block row stays cheaper than the reference
+  (the cheapest obtainable GPU platform at the same ds, or --reference).
 """
 
 from __future__ import annotations
@@ -569,6 +577,142 @@ def _mean_row(
     return mean
 
 
+SPOT_COLUMNS = (
+    "price_spot_usd_per_h",
+    "dl_usd_per_structure_spot",
+    "e2e_usd_per_structure_spot",
+    "dl_usd_per_sample_spot",
+    "batch_e2e_usd_per_structure_spot",
+)
+CB_ONLY_NOTE = "spot not obtainable: Capacity Blocks only"
+
+
+def apply_obtainable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fill the obtainable-basis columns; empty the spot columns of Capacity-Block-only rows."""
+    for r in rows:
+        if r.get("dl_usd_per_structure_od") is not None or r.get("price_od_usd_per_h"):
+            r["obtainable_basis"] = "on_demand"
+            r["dl_usd_per_structure_obtainable"] = r.get("dl_usd_per_structure_od")
+            r["dl_usd_per_sample_obtainable"] = r.get("dl_usd_per_sample_od")
+        elif (
+            r.get("dl_usd_per_structure_cb") is not None
+            or r.get("price_cb_usd_per_h") is not None
+        ):
+            r["obtainable_basis"] = "capacity_block"
+            r["dl_usd_per_structure_obtainable"] = r.get("dl_usd_per_structure_cb")
+            r["dl_usd_per_sample_obtainable"] = r.get("dl_usd_per_sample_cb")
+            if any(r.get(c) is not None for c in SPOT_COLUMNS):
+                for c in SPOT_COLUMNS:
+                    r[c] = None
+                r["note"] = "; ".join(x for x in (r.get("note"), CB_ONLY_NOTE) if x)
+    return rows
+
+
+def comparison(
+    rows: Sequence[dict[str, Any]], reference: str | None = None
+) -> list[dict[str, Any]]:
+    """Each platform against a reference at the same ds, on the targets both ran.
+
+    The reference is `reference` (a platform label) or, per ds, the GPU platform with the
+    lowest mean obtainable $/structure. `breakeven_utilisation` (Capacity Block rows against an
+    on-demand reference) is the fraction of the paid block that must do work for the row to
+    stay cheaper: the obtainable ratio itself; >= 1 means never.
+    """
+    per: dict[tuple[str, Any], dict[str, dict[str, Any]]] = defaultdict(dict)
+    means: dict[tuple[str, Any], dict[str, Any]] = {}
+    for r in rows:
+        if r.get("variant"):
+            continue
+        key = (r["platform"], r["diffusion_samples"])
+        if r["target_id"] == "__mean__":
+            means[key] = r
+        elif r.get("dl_usd_per_structure_obtainable") is not None:
+            per[key][r["target_id"]] = r
+    out: list[dict[str, Any]] = []
+    for ds in sorted({k[1] for k in per}, key=str):
+        cands = [k for k in per if k[1] == ds]
+        if reference is not None:
+            ref = next((k for k in cands if k[0] == reference), None)
+        else:
+            gpus = [
+                k
+                for k in cands
+                if means.get(k, {}).get("backend") in ("gpu", "openfold-trt")
+                and means[k].get("dl_usd_per_structure_obtainable") is not None
+            ]
+            ref = min(
+                gpus,
+                key=lambda k: means[k]["dl_usd_per_structure_obtainable"],
+                default=None,
+            )
+        if ref is None:
+            continue
+        for k in sorted(cands):
+            if k == ref:
+                continue
+            common = sorted(set(per[k]) & set(per[ref]))
+            if not common:
+                continue
+
+            def m(key: tuple[str, Any], col: str, common: list[str] = common) -> float:
+                return statistics.mean(float(per[key][t][col]) for t in common)
+
+            ratio = m(k, "dl_usd_per_structure_obtainable") / m(
+                ref, "dl_usd_per_structure_obtainable"
+            )
+            basis = next(iter(per[k].values()))["obtainable_basis"]
+            ref_basis = next(iter(per[ref].values()))["obtainable_basis"]
+            out.append(
+                {
+                    "platform": k[0],
+                    "diffusion_samples": ds,
+                    "reference": ref[0],
+                    "targets": len(common),
+                    "s_per_structure": m(k, "dl_s_per_structure"),
+                    "reference_s_per_structure": m(ref, "dl_s_per_structure"),
+                    "basis": basis,
+                    "reference_basis": ref_basis,
+                    "usd_per_structure": m(k, "dl_usd_per_structure_obtainable"),
+                    "reference_usd_per_structure": m(
+                        ref, "dl_usd_per_structure_obtainable"
+                    ),
+                    "cost_ratio": ratio,
+                    "breakeven_utilisation": ratio
+                    if basis == "capacity_block" and ref_basis == "on_demand"
+                    else None,
+                    "accuracy_gate": means.get(k, {}).get("accuracy_gate"),
+                }
+            )
+    return out
+
+
+def comparison_markdown(comp: Sequence[dict[str, Any]]) -> str:
+    """The matched-target comparison as a markdown section."""
+    out = [
+        "",
+        "### Matched-target comparison (obtainable basis)",
+        "",
+        "| platform | ds | reference | targets | s/structure (ref) | slower | "
+        "$/structure obtainable (ref) | cost ratio | Capacity Block break-even "
+        "utilisation | accuracy gate |",
+        "|---|---:|---|---:|---|---:|---|---:|---:|---|",
+    ]
+    names = {"on_demand": "OD", "capacity_block": "CB"}
+    for c in comp:
+        be = c["breakeven_utilisation"]
+        be_s = "—" if be is None else ("never" if be >= 1 else f"{be:.0%}")
+        out.append(
+            f"| {c['platform']} | {c['diffusion_samples']} | {c['reference']} | "
+            f"{c['targets']} | {c['s_per_structure']:.2f} ({c['reference_s_per_structure']:.2f}) | "
+            f"{c['s_per_structure'] / c['reference_s_per_structure']:.2f}x | "
+            f"{c['usd_per_structure']:.5f} {names.get(c['basis'], c['basis'])} "
+            f"({c['reference_usd_per_structure']:.5f} "
+            f"{names.get(c['reference_basis'], c['reference_basis'])}) | "
+            f"{c['cost_ratio']:.2f}x | {be_s} | {c['accuracy_gate'] or ''} |"
+        )
+    return "\n".join(out) + "\n"
+
+
 def write_csv(rows: list[dict[str, Any]], path: Path) -> None:
     """CSV with the fixed column order."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -579,6 +723,9 @@ def write_csv(rows: list[dict[str, Any]], path: Path) -> None:
             w.writerow({k: "" if r.get(k) is None else r[k] for k in COST_COLUMNS})
 
 
+BASIS_SHORT = {"on_demand": "OD", "capacity_block": "CB"}
+
+
 def to_markdown(rows: list[dict[str, Any]]) -> str:
     """Markdown table (one row per target × platform × ds, plus mean rows)."""
 
@@ -586,17 +733,21 @@ def to_markdown(rows: list[dict[str, Any]]) -> str:
         return "—" if v is None or v == "" else f"{float(v):.{nd}f}"
 
     out = [
-        "| target | tokens | platform | ds | DL warm s/structure | DL warm $/structure OD "
+        "| target | tokens | platform | ds | DL warm s/structure "
+        "| DL warm $/structure obtainable | basis | DL warm $/structure OD "
         "| DL warm $/structure spot | DL warm $/structure CB | DL warm $/sample OD "
         "| E2E $/structure OD | E2E $/structure spot | E2E batch $/structure OD "
         "| E2E batch $/structure spot | ceiling (tokens) | accuracy gate | note |",
-        "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
+        "|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
     ]
     for r in rows:
         name = "**mean**" if r["target_id"] == "__mean__" else r["target_id"]
         out.append(
             f"| {name} | {r['tokens'] or ''} | {r['platform']} | {r['diffusion_samples']} | "
-            f"{f(r['dl_s_per_structure'], 2)} | {f(r['dl_usd_per_structure_od'], 5)} | "
+            f"{f(r['dl_s_per_structure'], 2)} | "
+            f"{f(r.get('dl_usd_per_structure_obtainable'), 5)} | "
+            f"{BASIS_SHORT.get(r.get('obtainable_basis') or '', '—')} | "
+            f"{f(r['dl_usd_per_structure_od'], 5)} | "
             f"{f(r['dl_usd_per_structure_spot'], 5)} | {f(r.get('dl_usd_per_structure_cb'), 5)} | "
             f"{f(r.get('dl_usd_per_sample_od'), 5)} | "
             f"{f(r['e2e_usd_per_structure_od'], 5)} | {f(r['e2e_usd_per_structure_spot'], 5)} | "
@@ -631,6 +782,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--gate", type=Path, action="append", default=[],
         help="calibrated gate result (harness.score gate-cal .json), one per platform",
     )  # fmt: skip
+    ap.add_argument(
+        "--reference",
+        help="comparison reference platform label (default: cheapest obtainable GPU per ds)",
+    )
+    ap.add_argument("--compare-out", type=Path, help="also write the comparison as CSV")
     ns = ap.parse_args(argv)
     rows = build_rows(
         ns.results,
@@ -642,9 +798,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         _load(ns.prices) if ns.prices else None,
         [_load(g) for g in ns.gate],
     )
+    apply_obtainable(rows)
+    comp = comparison(rows, ns.reference)
     write_csv(rows, ns.out)
     ns.markdown.parent.mkdir(parents=True, exist_ok=True)
-    ns.markdown.write_text(to_markdown(rows))
+    ns.markdown.write_text(to_markdown(rows) + comparison_markdown(comp))
+    if ns.compare_out:
+        ns.compare_out.parent.mkdir(parents=True, exist_ok=True)
+        with ns.compare_out.open("w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(comp[0]) if comp else ["platform"])
+            w.writeheader()
+            w.writerows(comp)
     print(f"{len(rows)} rows -> {ns.out}, {ns.markdown}")
     return 0
 
