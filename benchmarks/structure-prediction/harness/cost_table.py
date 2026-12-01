@@ -93,6 +93,45 @@ def _manifest_path(result_path: Path, doc: dict[str, Any]) -> Path | None:
     return None
 
 
+def _captured_at(result_path: Path, doc: dict[str, Any]) -> str:
+    """The run manifest's capture time (ISO 8601), or "" when there is no manifest."""
+    m = _manifest_path(result_path, doc)
+    if m is None:
+        return ""
+    try:
+        return str(_load(m).get("captured_at") or "")
+    except (OSError, ValueError):
+        return ""
+
+
+def latest_per_seed(
+    docs: Sequence[tuple[Path, dict[str, Any]]],
+) -> tuple[list[tuple[Path, dict[str, Any]]], int]:
+    """One result per seed, and how many were superseded.
+
+    A target re-run after a failure (a shard that ran out of memory, a group that hung and was
+    re-run in smaller groups) leaves the earlier did-not-run/failed document beside the new one.
+    Per seed, a measured document beats any other status; between documents of the same kind
+    the most recent run wins (manifest capture time, else the result file's mtime).
+    """
+    by_seed: dict[Any, list[tuple[Path, dict[str, Any]]]] = defaultdict(list)
+    for p, d in docs:
+        by_seed[d["seed"]].append((p, d))
+    kept = []
+    for _, cands in sorted(by_seed.items(), key=lambda kv: str(kv[0])):
+        kept.append(
+            max(
+                cands,
+                key=lambda pd: (
+                    pd[1]["status"] == "measured",
+                    _captured_at(*pd),
+                    pd[0].stat().st_mtime if pd[0].exists() else 0.0,
+                ),
+            )
+        )
+    return kept, len(docs) - len(kept)
+
+
 def _price_info(
     result_path: Path, doc: dict[str, Any], fallback: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -279,8 +318,9 @@ def build_rows(
             None if variant else _gate_for(gates, backend, lnc, ds, workers, agb, mps)
         )
         plat_rows = []
-        for tid, docs in sorted(per_target.items()):
+        for tid, all_docs in sorted(per_target.items()):
             t = by_id.get(tid, {})
+            docs, superseded = latest_per_seed(all_docs)
             seeds = sorted(d["seed"] for _, d in docs)
             measured = [(p, d) for p, d in docs if d["status"] == "measured"]
             row: dict[str, Any] = dict.fromkeys(COST_COLUMNS)
@@ -305,6 +345,8 @@ def build_rows(
             )
             label = f"secondary ({variant}); " if variant else ""
             label += "no ground truth, timing only; " if t.get("timing_only") else ""
+            if superseded:
+                label += f"{superseded} superseded run(s) not used; "
             if sorted(d["seed"] for _, d in measured) != [0, 1]:
                 status = sorted({d["status"] for _, d in docs})
                 row.update(
