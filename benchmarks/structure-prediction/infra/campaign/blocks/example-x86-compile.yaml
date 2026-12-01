@@ -7,10 +7,10 @@
 #
 #   python -m harness.campaign run infra/campaign/blocks/example-x86-compile.yaml --dry-run -v
 #
-# CAVEAT (#98, #113): compile-only and on-box compiles produced different NEFF sets. In the 8eil
-# test only the small eager NEFFs carried over; compile-only aborted inside torch.compile before
-# the diffusion graphs. Block 1 measures the on-device hit rate (cache_hit_check) before relying
-# on this cache, and compiles the misses on the box if they are material.
+# Measured 2026-12-01 (#134): with the runner's compile-only env (AOTAutograd cache off, the port's trn2 defaults)
+# every compute graph compiles off-box, and with the trn2 box's paths mirrored 83 % of keys / 8 of 10 large
+# graphs matched window 9's on-box cache. torch.compile keys include Python source paths: use the SAME work
+# dir and venv mode as the run box. Block 1 still measures the on-device hit rate (cache_hit_check).
 campaign: x86-compile
 platform: neuron
 role: x86-compile

@@ -95,6 +95,15 @@ die() { echo "FATAL: $1"; exit "${2:-1}"; }
 
 # ---- internal: the venv setup, timed by harness.stages as stage "setup" ----------------------
 if [ "${SP_INTERNAL_SETUP:-0}" = 1 ]; then
+  if [ "$SP_PLATFORM" = neuron ] && ! ls /dev/neuron* >/dev/null 2>&1; then
+    # Off-box compile host (x86, no Trainium; #134 test 2026-12-01): torch_neuronx imports only in compile-only
+    # mode, and the DLAMI venv and its editable /source-repos torch-neuronx belong to another user.
+    export TORCH_NEURONX_COMPILE_ONLY=1 NEURON_PLATFORM_TARGET_OVERRIDE=trn2 \
+      NEURON_RT_FAKE_INSTANCE_TYPE=trn2.48xlarge NEURON_LOGICAL_NC_CONFIG=${NEURON_LOGICAL_NC_CONFIG:-2} NKI_ENABLE_TRACE_CACHE=0
+    for d in "$NEURON_VENV" "/source-repos/$(basename "$NEURON_VENV")"; do
+      if [ -d "$d" ] && [ ! -w "$d" ]; then sudo -n chown -R "$(id -u):$(id -g)" "$d" || exit 2; fi
+    done
+  fi
   if [ "$SP_PLATFORM" = neuron ]; then
     if [ "$SP_PRIVATE_VENV" = 1 ]; then
       ${TS[@]+"${TS[@]}"} timeout 2700 bash "$R/infra/private_neuron_venv.sh" "$W" || exit 2
@@ -145,6 +154,8 @@ trap 'forward; [ -n "$CPID" ] || exit 129' HUP
 trap 'forward; [ -n "$CPID" ] || exit 130' INT
 
 if [ "$SP_DRY_RUN" != 1 ]; then
+  # The work dir is part of every NEFF key (#134): keep the trn2 box's path (/home/ubuntu/...) on any host.
+  if ! mkdir -p "$W" 2>/dev/null; then sudo -n mkdir -p "$W" && sudo -n chown "$(id -u):$(id -g)" "$W"; fi
   mkdir -p "$W/logs" "$W/state" || die "cannot create $W"
   rm -f "$CAMPAIGN_DONE"
   exec > >(tee -a "$LOG") 2>&1

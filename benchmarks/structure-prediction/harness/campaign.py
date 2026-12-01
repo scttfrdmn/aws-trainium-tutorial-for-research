@@ -700,11 +700,70 @@ def stage_env(c: Campaign, st: Stage) -> dict[str, str]:
     if st.kind == "profile" and (st.backend or c.platform) == "neuron":
         env.update(PROFILE_ENV)
     if (
+        st.kind == "compile"
+        and not st.on_device
+        and (st.backend or c.platform) == "neuron"
+    ):
+        env.update(compile_only_env(c, st))  # the stage's own env (below) still wins
+    if (
         st.repo != "boltz-neuron"
     ):  # a second checkout (upstream, a tuned branch) wins imports
         env["PYTHONPATH"] = f"{c.repo_path(st.repo)}{os.pathsep}{c.harness}"
     ctx = context(c, st)
     env.update({k: fill(v, ctx) for k, v in st.env.items()})
+    return env
+
+
+# Off-box (compile-only) compiles, measured 2026-12-01 on x86 (#134): the port's bundled AOTAutograd cache aborts
+# torch.compile in compile-only mode (#98: "expected OutputCode, got function"); with it off, every compute graph
+# compiles and the keys match on-box ones when the paths match. Keys of torch.compile graphs include Python
+# source locations, so compile and run hosts must use the same absolute paths (work dir, venv, site-packages).
+COMPILE_ONLY_ENV = {
+    "TORCH_NEURONX_COMPILE_ONLY": "1",
+    "NEURON_PLATFORM_TARGET_OVERRIDE": "trn2",
+    "NEURON_RT_FAKE_INSTANCE_TYPE": "trn2.48xlarge",
+    "NKI_ENABLE_TRACE_CACHE": "0",
+    "BOLTZ_NEURON_AOT_CACHE": "0",
+    "TORCHINDUCTOR_AUTOGRAD_CACHE": "0",
+    "TORCHINDUCTOR_FX_GRAPH_CACHE": "0",
+}
+_SETDEFAULT = re.compile(
+    r"os\.environ\.setdefault\(\s*\"([A-Z0-9_]+)\"\s*,\s*\"([^\"]*)\"\s*\)"
+)
+
+
+def port_trn2_defaults(
+    preamble: Path, lnc: int, lnc1_kernels: bool = False
+) -> dict[str, str]:
+    """The env defaults boltz-neuron's preamble applies on a trn2 instance at `lnc`.
+
+    The preamble picks them from /sys/devices/virtual/dmi/id/product_name, so an x86 compile host would silently
+    compile the stock layers (different graphs, no cache hits). Parsed from the checked-out preamble so the
+    compile host follows the same port revision: the `if INSTANCE.startswith("trn2"):` block, its LNC=2 branch,
+    or the LNC=1 kernels branch.
+    """
+    text = preamble.read_text()
+    start = text.find('if INSTANCE.startswith("trn2"):')
+    if start < 0:
+        raise ValueError(f"{preamble}: no trn2 defaults block")
+    block = text[start:]
+    split = block.find('elif os.environ.get("BOLTZ_NEURON_LNC1_KERNELS"')
+    end = block.find("\nimport ", 1)
+    lnc2, lnc1k = (
+        block[: split if split > 0 else end],
+        block[split:end] if split > 0 else "",
+    )
+    part = lnc2 if lnc == 2 else (lnc1k if lnc1_kernels else "")
+    return dict(_SETDEFAULT.findall(part))
+
+
+def compile_only_env(c: Campaign, st: Stage) -> dict[str, str]:
+    """Env for an off-box compile-only stage: COMPILE_ONLY_ENV plus the port's trn2 defaults."""
+    env = dict(COMPILE_ONLY_ENV)
+    pre = c.repo_path("boltz-neuron") / "boltz_neuron" / "preamble.py"
+    if pre.exists() and st.lnc is not None:
+        lnc1k = str(st.env.get("BOLTZ_NEURON_LNC1_KERNELS", "0")) == "1"
+        env.update(port_trn2_defaults(pre, st.lnc, lnc1k))
     return env
 
 

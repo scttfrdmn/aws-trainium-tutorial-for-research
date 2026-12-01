@@ -1173,3 +1173,58 @@ def test_sigterm_stops_the_campaign_and_still_completes(tmp_path):
         time.sleep(0.1)
     else:
         pytest.fail("the step's grandchild outlived the campaign")
+
+
+PREAMBLE = """
+INSTANCE = _instance_type()
+if INSTANCE.startswith("trn2"):
+    if os.environ.get("NEURON_LOGICAL_NC_CONFIG", "2") == "2":
+        os.environ.setdefault("BOLTZ_NEURON_ATOM_GRAPH_BREAK", "1")
+        os.environ.setdefault("BOLTZ_NEURON_TRI_ATTN", "k24")
+        os.environ.setdefault("BOLTZ_FIX_MAX_PARALLEL_SAMPLES", "1")
+        if os.environ["BOLTZ_FIX_MAX_PARALLEL_SAMPLES"] == "1":
+            os.environ.setdefault("BOLTZ_NEURON_AUTO_MPS", "1")
+    elif os.environ.get("BOLTZ_NEURON_LNC1_KERNELS", "0") == "1":
+        os.environ.setdefault("BOLTZ_NEURON_TRIMUL", "split")
+
+import torch
+os.environ.setdefault("NOT_TRN2_BLOCK", "1")
+"""
+
+
+def test_port_trn2_defaults_parsed_from_the_preamble(tmp_path):
+    p = tmp_path / "preamble.py"
+    p.write_text(PREAMBLE)
+    assert campaign.port_trn2_defaults(p, 2) == {
+        "BOLTZ_NEURON_ATOM_GRAPH_BREAK": "1", "BOLTZ_NEURON_TRI_ATTN": "k24",
+        "BOLTZ_FIX_MAX_PARALLEL_SAMPLES": "1", "BOLTZ_NEURON_AUTO_MPS": "1",
+    }  # fmt: skip
+    assert campaign.port_trn2_defaults(p, 1) == {}
+    assert campaign.port_trn2_defaults(p, 1, lnc1_kernels=True) == {
+        "BOLTZ_NEURON_TRIMUL": "split"
+    }
+    p.write_text("nothing here")
+    with pytest.raises(ValueError):
+        campaign.port_trn2_defaults(p, 2)
+
+
+def test_off_box_compile_env_aot_off_and_trn2_defaults(tmp_path):
+    """#134 (2026-12-01): off-box compiles need the AOTAutograd cache off and the port's trn2 defaults."""
+    pre = tmp_path / "work" / "boltz-neuron" / "boltz_neuron" / "preamble.py"
+    pre.parent.mkdir(parents=True)
+    pre.write_text(PREAMBLE)
+    c = load(tmp_path, [
+        {"name": "off", "kind": "compile", "lnc": 2, "budget_s": 60, "targets": ["T1041"],
+         "env": {"BOLTZ_NEURON_TRI_ATTN": "stock"}},
+        {"name": "on", "kind": "compile", "lnc": 2, "budget_s": 60, "targets": ["T1041"], "on_device": True},
+    ])  # fmt: skip
+    off, on = (campaign.stage_env(c, st) for st in c.stages)
+    for k, v in campaign.COMPILE_ONLY_ENV.items():
+        assert off[k] == v
+    assert (
+        off["BOLTZ_NEURON_ATOM_GRAPH_BREAK"] == "1"
+        and off["BOLTZ_NEURON_AUTO_MPS"] == "1"
+    )
+    assert off["BOLTZ_NEURON_TRI_ATTN"] == "stock"  # the stage's own env wins
+    assert off["TORCH_NEURONX_NEFF_CACHE_DIR"].endswith("neff_lnc2")
+    assert "TORCH_NEURONX_COMPILE_ONLY" not in on and "BOLTZ_NEURON_AOT_CACHE" not in on

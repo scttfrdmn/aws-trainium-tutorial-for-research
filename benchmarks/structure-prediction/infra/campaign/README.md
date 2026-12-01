@@ -225,3 +225,13 @@ If the miss rate is above 0.10, `compile_missing_lnc2` compiles the remaining sh
 and skips the ones the check already compiled. `archive_final` uploads the on-box NEFFs for the
 next block. This test is a proxy: it counts the large NEFFs compiled, not cache-lookup counters.
 trnsci's `verify` reads those counters, but only for pytest units.
+
+## Off-box warming rules (measured 2026-12-01, #134)
+An x86 test (r7i.8xlarge, the same SDK 2.33.1 Neuron DLAMI, no Trainium) found what makes off-box NEFFs hit on the device:
+
+1. **Turn off the port's bundled AOTAutograd cache in compile-only mode.** With `BOLTZ_NEURON_AOT_CACHE=0`, and `TORCHINDUCTOR_AUTOGRAD_CACHE=0 TORCHINDUCTOR_FX_GRAPH_CACHE=0`, every compute graph compiles. With the cache on, torch.compile aborts with `expected OutputCode, got function` (#98). The runner adds these, plus the trnsci#118 compile-only variables, to every off-box `compile` stage (`COMPILE_ONLY_ENV`).
+2. **Set the port's trn2 defaults explicitly.** The preamble picks them from `/sys/devices/virtual/dmi/id/product_name`, so an x86 host silently compiles the stock layers instead. The runner parses them from the checked-out `boltz_neuron/preamble.py` (`port_trn2_defaults`). A stage's own `env` still wins.
+3. **Use the same absolute paths on both hosts.** torch.compile NEFF keys include Python source locations: the same function in another directory or file gets a new key, while eager graphs don't. So keep the same work dir (`/home/ubuntu/...` on any host; `run.sh` creates it with sudo), the same venv mode (DLAMI venv, or the private venv at `{work}/venv`), the fork installed into site-packages (not a `PYTHONPATH` clone), and the same code SHA. With window 9's paths mirrored, 83 % of keys and 8 of 10 large graphs matched its on-box cache.
+4. **Bootstrap on x86:** `run.sh` exports the compile-only variables for the import check, and takes ownership of the DLAMI venv and its `/source-repos` torch-neuronx when another user owns them.
+
+Block 1's `cache_hit_check` still measures the real hit rate. The remaining misses look like graphs whose branches depend on placeholder data.
