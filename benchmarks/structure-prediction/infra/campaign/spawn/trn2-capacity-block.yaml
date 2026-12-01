@@ -1,0 +1,23 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# lagotto spawn-config for a purchased trn2.3xlarge Capacity Block (block 1, #135):
+#   lagotto launch --reservation-id <CAPACITY_RESERVATION_ID> --at-reservation-start \
+#     --spawn-config infra/campaign/spawn/trn2-capacity-block.yaml
+# --reservation-id sets reservation_id, capacity_block, the instance type and the AZ from the
+# reservation. Needs spawn trn2.3xlarge support (spore-host/spawn#205, open); until it lands use
+# the infra/launch.py fallback in infra/campaign/README.md. Fill every <NAME> before launching.
+name: sp-trn2-block1
+region: <BLOCK_REGION>               # trn2.3xlarge blocks: sa-east-1 or ap-southeast-4
+ami: <NEURON_DLAMI_AMI_ID>           # SSM /aws/service/neuron/dlami/torch-neuronx-2.14.0/ubuntu-24.04/latest/image_id
+ttl: 24h                             # the block end stops it regardless
+on_complete: terminate               # spored terminates when the completion file appears
+completion_file: /var/tmp/sp-campaign.done
+volume_size: 300
+user_data_file: <RENDERED_USERDATA>  # python -m harness.campaign render --set ... > this file
+iam_policy_file: <RENDERED_IAM_POLICY>   # infra/campaign/spawn/iam-s3-prefix.json, filled
+pre_stop: "aws s3 sync /home/ubuntu/sp-campaign/logs <S3_PREFIX>/logs/pre-stop/ --only-show-errors"
+tags:
+  Project: structure-prediction
+  Phase: B
+  Role: trn2-block1

@@ -1,0 +1,92 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# Off-box NEFF warming (#134, #113) on a spawn-launched x86_64 host booted from the SAME Neuron
+# DLAMI as the trn2 box (the toolchain is part of the NEFF key; the DLAMI's torch-neuronx build
+# is not the public wheel). Compile-only mode: no device; the runtime is told it is a trn2.
+#
+#   python -m harness.campaign run infra/campaign/blocks/example-x86-compile.yaml --dry-run -v
+#
+# CAVEAT (#98, #113): compile-only and on-box compiles produced different NEFF sets. In the 8eil
+# test only the small eager NEFFs carried over; compile-only aborted inside torch.compile before
+# the diffusion graphs. Block 1 measures the on-device hit rate (cache_hit_check) before relying
+# on this cache, and compiles the misses on the box if they are material.
+campaign: x86-compile
+platform: neuron
+role: x86-compile
+mode: exclusive
+deadline: ${SP_DEADLINE}             # before the TTL end: ttl 8h -> run.sh --deadline +450m (from boot)
+margin_min: 20
+kill_margin_min: 10
+work: ${SP_WORK:-/home/ubuntu/sp-campaign}   # same path as the trn2 box: paths may reach keys
+s3_prefix: ${SP_S3_PREFIX}
+neff_prefix: ${SP_NEFF_PREFIX}
+msa_prefix: ${SP_MSA_PREFIX}
+region: ${SP_REGION}
+completion_file: ${SP_COMPLETION_FILE:-/var/tmp/sp-campaign.done}
+neff_tag: ${SP_NEFF_TAG:-bn-sp-integration-sdk233}
+
+repos:
+  boltz-neuron: {path: "{work}/boltz-neuron"}     # the fork at --fork-ref (cloned by run.sh)
+  trnsci:
+    url: https://github.com/trnsci/trnsci
+    ref: main                                     # pin a commit for a real run
+    path: "{work}/trnsci"
+
+defaults:
+  lnc: 2
+  seeds: [0]
+  retries: 0
+  timeout_s: 3600                    # one shape; the ceiling complexes peak near 110 GB
+
+x-compile-only: &compile_only        # compile-only overrides from trnsci#118
+  TORCH_NEURONX_COMPILE_ONLY: "1"
+  NEURON_PLATFORM_TARGET_OVERRIDE: trn2
+  NEURON_RT_FAKE_INSTANCE_TYPE: trn2.48xlarge
+  NKI_ENABLE_TRACE_CACHE: "0"
+
+x-shapes: &casp14
+  [T1031, T1033, T1064, T1029, T1040, T1049, T1043, T1039, T1027, T1038, T1090, T1074, T1047s1,
+   T1041, T1042, T1070, T1037, T1096, T1094, T1061]
+
+stages:
+  - name: bootstrap
+    kind: bootstrap
+    budget_s: 1800
+    timeout_s: 1800
+    retries: 1
+
+  # The trn2 box's toolchain manifest (block 1 stage toolchain_manifest) must match this host.
+  # The first run may predate any manifest: then the check is skipped, not failed.
+  - name: toolchain_check
+    kind: shell
+    budget_s: 600
+    timeout_s: 600
+    run:
+      - >-
+        if aws s3 cp {s3_prefix}/results/trn2-block1/toolchain_manifest/trn2-lnc2.json {out}/trn2-lnc2.json --only-show-errors;
+        then {py} {repo_trnsci}/scripts/warm_neuron_cache.py check --manifest {out}/trn2-lnc2.json --no-probe;
+        else echo "no trn2 toolchain manifest yet: skipping the check"; fi
+
+  # Published flags (all port flags off), ds=1 and ds=5 chunked: one archive per stage. A
+  # compile-only step may exit non-zero after writing its NEFFs (no real device output); the
+  # archive is uploaded either way and block 1's hit check decides what the cache is worth.
+  - name: compile_lnc2
+    kind: compile
+    targets: *casp14
+    ds: [1, 5]
+    workers: 4                       # ~40 GB per compile on a 256 GiB host
+    env: *compile_only
+    budget_s: 7200
+
+  # Port-tuned flags: the archive holds the whole neff_lnc2 directory, so it is a superset.
+  - name: compile_lnc2_tuned
+    kind: compile
+    targets: *casp14
+    ds: [1, 5]
+    workers: 4
+    env:
+      <<: *compile_only
+      BOLTZ_NEURON_CAST_ONCE: "1"
+      BOLTZ_NEURON_SKIP_NULL_GUIDANCE: "1"
+    budget_s: 7200

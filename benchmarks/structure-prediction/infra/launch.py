@@ -6,6 +6,10 @@
     python infra/launch.py launch   trn2 --yes [...]
     python infra/launch.py list
     python infra/launch.py teardown trn2 --yes
+    python infra/launch.py launch trn2 --reservation-id cr-... --user-data-file ud.sh --yes
+
+`--user-data-file` appends a script (e.g. a rendered infra/campaign/userdata.sh) after the TTL
+shutdown line of the awscli user data, or is passed to spawn as --user-data-file.
 
 `plan` (the default without --yes) prints the exact command and runs nothing except the
 read-only SSM lookup of the AMI. Every launch auto-terminates: spawn `--ttl` and `--on-complete
@@ -49,8 +53,14 @@ def resolve_ami(ssm: str, region: str, runner: Runner = run) -> str:
     ).strip()  # fmt: skip
 
 
-def user_data(ttl_hours: float, data_mount: str | None) -> str:
-    """Boot script: hard TTL shutdown (terminates), and format/mount the data volume if any."""
+def user_data(
+    ttl_hours: float, data_mount: str | None, extra: str | None = None
+) -> str:
+    """Boot script: hard TTL shutdown (terminates), the data volume if any, then `extra`.
+
+    `extra` is a further script (its own shebang line is dropped); it runs after the TTL
+    shutdown is scheduled, so the instance terminates even if it fails.
+    """
     lines = ["#!/bin/bash", f"shutdown -h +{int(ttl_hours * 60)}"]
     if data_mount:
         # The data volume is the unmounted EBS disk larger than 1.5 TB (instance-store NVMe,
@@ -62,6 +72,11 @@ def user_data(ttl_hours: float, data_mount: str | None) -> str:
             f'  mkdir -p {data_mount} && mount "$dev" {data_mount} && chown 1000:1000 {data_mount}',
             "fi",
         ]
+    if extra:
+        body = extra.splitlines()
+        if body and body[0].startswith("#!"):
+            body = body[1:]
+        lines += ["# ---- appended user data", *body]
     return "\n".join(lines) + "\n"
 
 
@@ -81,6 +96,7 @@ def plan(
     iam_instance_profile: str | None = None,
     reservation_id: str | None = None,
     region: str | None = None,
+    user_data_file: Path | None = None,
 ) -> list[str]:
     """The launch argv for one host role.
 
@@ -121,6 +137,8 @@ def plan(
             argv += ["--key-name", key_name]
         if iam_instance_profile:
             argv += ["--instance-profile", iam_instance_profile]
+        if user_data_file:
+            argv += ["--user-data-file", str(user_data_file)]
         return argv
     bdm = [
         {
@@ -155,7 +173,10 @@ def plan(
         "--tag-specifications",
         f"ResourceType=instance,Tags=[{tag_list}]",
         f"ResourceType=volume,Tags=[{tag_list}]",
-        "--user-data", user_data(h["ttl_hours"], h.get("data_mount")),
+        "--user-data", user_data(
+            h["ttl_hours"], h.get("data_mount"),
+            user_data_file.read_text() if user_data_file else None,
+        ),
     ]  # fmt: skip
     if spot:
         argv += ["--instance-market-options", "MarketType=spot"]
@@ -229,6 +250,10 @@ def main(argv: list[str] | None = None, runner: Runner = run) -> int:
     ap.add_argument("--iam-instance-profile")
     ap.add_argument("--reservation-id", help="purchased Capacity Block (cr-...)")
     ap.add_argument("--region", help="override the host's region for this command")
+    ap.add_argument(
+        "--user-data-file", type=Path,
+        help="script appended to the boot user data (e.g. a rendered infra/campaign/userdata.sh)",
+    )  # fmt: skip
     ap.add_argument("--yes", action="store_true", help="actually launch / terminate")
     ns = ap.parse_args(argv)
     cfg = load_hosts()
@@ -258,7 +283,8 @@ def main(argv: list[str] | None = None, runner: Runner = run) -> int:
     ami = resolve_ami(h["ami_ssm"], region, runner)
     cmd = plan(ns.role, cfg, ami=ami, spot=ns.spot, az=ns.az, key_name=ns.key_name,
                iam_instance_profile=ns.iam_instance_profile,
-               reservation_id=ns.reservation_id, region=region)  # fmt: skip
+               reservation_id=ns.reservation_id, region=region,
+               user_data_file=ns.user_data_file)  # fmt: skip
     print(f"# {ns.role}: {h['instance_type']} via {h['launcher']} — {h['purpose']}")
     print(" ".join(repr(a) if " " in a or "\n" in a else a for a in cmd))
     if ns.action == "launch":

@@ -1,0 +1,21 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# lagotto spawn-config for the g7e campaign (#134): the drift check and the GPU-tuned rows.
+#   lagotto watch "g7e.2xlarge" --action spawn --until-landed \
+#     --spawn-config infra/campaign/spawn/g7e.yaml
+# The instance type comes from the watch. Fill every <NAME> before launching; the user data's
+# DEADLINE should be +690m (ttl 12h).
+name: sp-g7e-tuned
+region: <REGION>
+ami: <GPU_DLAMI_AMI_ID>              # SSM /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
+ttl: 12h
+on_complete: terminate
+completion_file: /var/tmp/sp-campaign.done
+volume_size: 200
+user_data_file: <RENDERED_USERDATA>
+iam_policy_file: <RENDERED_IAM_POLICY>   # scoped to the bucket prefix (iam-s3-prefix.json)
+tags:
+  Project: structure-prediction
+  Phase: B
+  Role: g7e-tuned

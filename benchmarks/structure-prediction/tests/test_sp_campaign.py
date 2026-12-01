@@ -1,0 +1,1175 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+"""harness.campaign (#134): validation, deadline guard, retries, locks, dry run, completion.
+
+Hermetic: a fake executor and a fake clock stand in for processes and time, a fake flock for the
+shared-box locks; the few real-process tests use GNU timeout and skip without it. Nothing here
+touches AWS.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+from harness import campaign
+from harness import run as hrun
+from harness import stages as hstages
+
+ROOT = Path(__file__).resolve().parents[1]
+BLOCKS = ROOT / "infra" / "campaign" / "blocks"
+RUN_SH = ROOT / "infra" / "campaign" / "run.sh"
+T0 = campaign.parse_time("2030-01-01T00:00:00Z")
+DEADLINE = "2030-01-01T12:00:00Z"  # T0 + 12 h
+HAS_TIMEOUT = shutil.which("timeout") is not None
+needs_timeout = pytest.mark.skipif(not HAS_TIMEOUT, reason="needs GNU timeout")
+
+
+class Clock:
+    """Fake time: sleep advances it."""
+
+    def __init__(self, t: float = T0) -> None:
+        self.t = t
+        self.slept: list[float] = []
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.slept.append(s)
+        self.t += s
+
+
+class Fake:
+    """Fake executor: records the wrapped argv, returns scripted rcs, advances the clock."""
+
+    def __init__(
+        self, clock: Clock | None = None, rcs=(), dur: float = 60.0, hook=None
+    ):
+        self.clock = clock
+        self.rcs = list(rcs)
+        self.dur = dur
+        self.hook = hook
+        self.calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def __call__(self, argv, env):
+        self.calls.append((argv, env))
+        inner = campaign_inner(argv)
+        if self.hook and inner[0] != "aws":
+            self.hook(inner, env)
+        rc = 0 if inner[0] == "aws" or not self.rcs else self.rcs.pop(0)
+        if self.clock and inner[0] != "aws":
+            self.clock.t += self.dur
+        return rc, "", self.dur
+
+    def steps(self) -> list[list[str]]:
+        """Inner argv of every non-S3 call."""
+        return [
+            campaign_inner(a) for a, _ in self.calls if campaign_inner(a)[0] != "aws"
+        ]
+
+    def s3(self) -> list[list[str]]:
+        return [
+            campaign_inner(a) for a, _ in self.calls if campaign_inner(a)[0] == "aws"
+        ]
+
+
+def campaign_inner(argv: list[str]) -> list[str]:
+    """The command inside wrap(): everything after `timeout --foreground --kill-after=K T`."""
+    i = argv.index("--foreground")
+    return argv[i + 3 :]
+
+
+def timeout_of(argv: list[str]) -> int:
+    return int(argv[argv.index("--foreground") + 2])
+
+
+def write_cfg(tmp_path: Path, stages: list, **top) -> Path:
+    doc = {
+        "campaign": "t",
+        "work": str(tmp_path / "work"),
+        "completion_file": str(tmp_path / "done.json"),
+        "deadline": DEADLINE,
+        "s3_prefix": "s3://bucket/sp",
+        "neff_prefix": "s3://bucket/sp/neff",
+        "stages": stages,
+        **top,
+    }
+    p = tmp_path / "c.yaml"
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return p
+
+
+def load(tmp_path: Path, stages: list, **top) -> campaign.Campaign:
+    return campaign.load(write_cfg(tmp_path, stages, **top))
+
+
+def shell(name: str, cmd: str = "true", **kw) -> dict:
+    return {"name": name, "kind": "shell", "run": cmd, "budget_s": 600, **kw}
+
+
+def runner(c, fake, clock, **kw) -> campaign.Runner:
+    return campaign.Runner(
+        c, executor=fake, now=clock.now, sleep=clock.sleep, out=lambda _: None, **kw
+    )
+
+
+# ---------------------------------------------------------------------------- validation
+
+
+@pytest.mark.parametrize("name", sorted(p.stem for p in BLOCKS.glob("*.yaml")))
+def test_example_blocks_validate_and_dry_run(name, capsys):
+    assert campaign.main(["run", str(BLOCKS / f"{name}.yaml"), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "stage" in out and "budget" in out
+
+
+def test_example_blocks_cover_issue_135():
+    c = campaign.load(BLOCKS / "example-trn2-block.yaml", {"deadline": DEADLINE})
+    names = [s.name for s in c.stages]
+    assert names[:3] == ["bootstrap", "cache_restore_lnc2", "cache_hit_check"]
+    kinds = {s.kind for s in c.stages}
+    assert kinds >= {"bootstrap", "restore_cache", "predict", "warmbatch", "compile"}
+    assert kinds >= {"profile", "shell", "archive"}
+    envs = [
+        s.env.get("BOLTZ_NEURON_FUSED_STEP")
+        for s in c.stages
+        if s.name.startswith("ab_")
+    ]
+    assert set(envs) == {None, "1", "fp32"}
+    ab = [s for s in c.stages if s.name.startswith("ab_")]
+    assert all("T1061" in s.targets for s in ab)
+    k24 = next(s for s in c.stages if s.name == "k24_sweep")
+    assert "scripts/k24_bench.py" in k24.run[0]
+    assert next(s for s in c.stages if s.name == "repro_published").on_fail == "stop"
+    assert c.placeholders == ["W9_T1037_MODEL_S", "W9_T1041_MODEL_S"]
+    g7e = campaign.load(BLOCKS / "example-g7e.yaml")
+    assert "--skip-null-guidance" in g7e.stages[-1].args
+
+
+def test_coordinated_example_validates():
+    c = campaign.load(BLOCKS / "example-trn2-block.yaml", {"mode": "coordinated"})
+    assert {w.lock for w in c.coordinated.windows} == {
+        "host",
+        "shared-core",
+        "exclusive",
+    }
+    assert all(s.timeout_s <= 1140 for s in c.stages if s.mode_lock == "shared-core")
+
+
+@pytest.mark.parametrize(
+    "stage, message",
+    [
+        ({"name": "a", "kind": "shell", "run": "x"}, "budget_s is required"),
+        ({"name": "a", "kind": "nope", "budget_s": 1}, "kind must be one of"),
+        (
+            {"name": "a", "kind": "shell", "run": "x", "budget_s": 1, "tymeout_s": 3},
+            "unknown key 'tymeout_s'",
+        ),
+        ({"name": "boot", "kind": "shell", "run": "x", "budget_s": 1}, "reserved"),
+        (
+            {"name": "a", "kind": "predict", "budget_s": 1, "lnc": 2},
+            "targets are required",
+        ),
+        (
+            {"name": "a", "kind": "predict", "budget_s": 1, "targets": ["T1041"]},
+            "neuron stages set lnc",
+        ),
+        (
+            {
+                "name": "a",
+                "kind": "predict",
+                "budget_s": 1,
+                "lnc": 2,
+                "targets": ["T9999"],
+            },
+            "targets not in targets.json: T9999",
+        ),
+        (
+            {
+                "name": "a",
+                "kind": "warmbatch",
+                "budget_s": 1,
+                "lnc": 2,
+                "workers": 1,
+                "groups": [["T1041", "T1037", "T1094", "T1096"]],
+            },
+            "puts 4 shapes on a worker",
+        ),  # fmt: skip
+        (
+            {
+                "name": "a",
+                "kind": "predict",
+                "budget_s": 1,
+                "lnc": 2,
+                "workers": 5,
+                "targets": ["T1041"],
+            },
+            "at most 4 workers at LNC=2",
+        ),  # fmt: skip
+        (
+            {
+                "name": "a",
+                "kind": "predict",
+                "budget_s": 1,
+                "lnc": 2,
+                "workers": 2,
+                "targets": ["T1041"],
+                "neff_check": True,
+            },
+            "one step at a time",
+        ),  # fmt: skip
+        (
+            {
+                "name": "a",
+                "kind": "compile",
+                "budget_s": 1,
+                "lnc": 2,
+                "targets": ["T1041"],
+                "when": {"stage": "nope", "miss_rate_above": 0.1},
+            },
+            "when.stage must name an earlier neff_check stage",
+        ),  # fmt: skip
+        ({"name": "a", "kind": "restore_cache", "budget_s": 1}, "needs archives"),
+        (
+            {"name": "a", "kind": "shell", "budget_s": 1, "repo": "x", "run": "y"},
+            "repo 'x'",
+        ),
+        (
+            {"name": "a", "kind": "shell", "budget_s": 1, "seeds": ["x"], "run": "y"},
+            "seeds",
+        ),
+    ],
+)
+def test_stage_validation(tmp_path, stage, message):
+    with pytest.raises(campaign.ConfigError, match=re.escape(message)):
+        load(tmp_path, [stage])
+
+
+def test_gpu_warmbatch_may_hold_many_shapes_per_worker(tmp_path):
+    big = [["T1031", "T1033", "T1064", "T1029", "T1040", "T1049"]]
+    c = load(tmp_path, [{"name": "a", "kind": "warmbatch", "budget_s": 1, "groups": big}],
+             platform="gpu")  # fmt: skip
+    assert len(campaign.build_steps(c, c.stages[0])) == 1
+
+
+def test_duplicate_names_and_unknown_top_level_key(tmp_path):
+    with pytest.raises(campaign.ConfigError) as ei:
+        load(tmp_path, [shell("a"), shell("a")], colour="blue")
+    assert "duplicate name" in str(
+        ei.value
+    ) and "unknown top-level key 'colour'" in str(ei.value)
+
+
+def _windows(now: float) -> list[dict]:
+    return [
+        {"lock": "shared-core", "cores": [2, 3], "start": campaign.iso(now - 60),
+         "end": campaign.iso(now + 4 * 3600)},
+        {"lock": "exclusive", "start": campaign.iso(now + 4 * 3600),
+         "end": campaign.iso(now + 8 * 3600)},
+    ]  # fmt: skip
+
+
+def test_coordinated_rules(tmp_path):
+    co = {"lock_dir": str(tmp_path), "windows": _windows(T0)}
+    bad = [
+        {"name": "w", "kind": "warmbatch", "lnc": 2, "workers": 4, "budget_s": 60,
+         "groups": [["T1041"]], "mode_lock": "shared-core"},
+        {"name": "p", "kind": "predict", "lnc": 2, "budget_s": 60, "targets": ["T1041"],
+         "mode_lock": "shared-core", "timeout_s": 1500},
+        {"name": "n", "kind": "predict", "lnc": 2, "budget_s": 60, "targets": ["T1041"],
+         "mode_lock": "none"},
+        {"name": "c", "kind": "predict", "lnc": 2, "budget_s": 60, "targets": ["T1041"],
+         "mode_lock": "shared-core", "cores": [0]},
+    ]  # fmt: skip
+    with pytest.raises(campaign.ConfigError) as ei:
+        load(tmp_path, bad, mode="coordinated", coordinated=co)
+    msg = str(ei.value)
+    assert "kind warmbatch cannot run as shared-core" in msg
+    assert "shared-core steps are <= 1140 s" in msg
+    assert "device work on a shared box needs shared-core or exclusive" in msg
+    assert "cores [0] are not in the shared-core window" in msg
+    with pytest.raises(campaign.ConfigError, match="needs coordinated.windows"):
+        load(tmp_path, [shell("a")], mode="coordinated")
+
+
+def test_device_stages_default_to_exclusive(tmp_path):
+    c = load(tmp_path, [
+        {"name": "p", "kind": "predict", "lnc": 2, "budget_s": 60, "targets": ["T1041"]},
+        {"name": "c", "kind": "compile", "lnc": 2, "budget_s": 60, "targets": ["T1041"]},
+        {"name": "d", "kind": "compile", "lnc": 2, "budget_s": 60, "targets": ["T1041"],
+         "on_device": True},
+    ])  # fmt: skip
+    assert [s.mode_lock for s in c.stages] == ["exclusive", "none", "exclusive"]
+
+
+def test_env_expansion_and_overrides(tmp_path):
+    p = write_cfg(tmp_path, [shell("a")], s3_prefix="${SP_TEST_S3:-s3://dflt/x}")
+    c = campaign.load(p, environ={"SP_TEST_S3": "s3://from-env/sp"})
+    assert c.s3_prefix == "s3://from-env/sp"
+    c = campaign.load(
+        p, {"s3_prefix": "s3://cli/sp", "deadline": "2031-01-01T00:00:00Z"}, {}
+    )
+    assert (
+        c.s3_prefix == "s3://cli/sp"
+        and campaign.iso(c.deadline) == "2031-01-01T00:00:00Z"
+    )
+    with pytest.raises(campaign.ConfigError, match="must be an s3:// URI"):
+        campaign.load(p, {"s3_prefix": "bucket/sp"})
+
+
+def test_placeholders_block_a_run_and_still_write_the_completion_file(tmp_path):
+    p = write_cfg(tmp_path, [shell("a", "echo <SOME_VALUE>")])
+    assert campaign.load(p).placeholders == ["SOME_VALUE"]
+    fake = Fake()
+    assert campaign.main(["run", str(p)], executor=fake) == 2
+    assert not fake.calls
+    assert json.loads((tmp_path / "done.json").read_text())["rc"] == 2
+
+
+def test_config_error_writes_the_completion_file(tmp_path):
+    p = tmp_path / "bad.yaml"
+    p.write_text("campaign: x\nstages: [{name: a, kind: shell}]\n")
+    done = tmp_path / "d.json"
+    assert campaign.main(["run", str(p), "--completion-file", str(done)]) == 2
+    assert json.loads(done.read_text())["rc"] == 2
+    assert (
+        campaign.main(
+            ["run", str(p), "--dry-run", "--completion-file", str(tmp_path / "x")]
+        )
+        == 2
+    )
+    assert not (tmp_path / "x").exists()
+
+
+# ---------------------------------------------------------------------------- steps
+
+
+def test_predict_steps(tmp_path):
+    c = load(tmp_path, [{
+        "name": "p", "kind": "predict", "lnc": 2, "budget_s": 60, "targets": ["T1041", "T1061"],
+        "ds": [1, 5], "seeds": [0, 3], "args": ["--dump-steps", "{out}/d/{target}-{ds}-{seed}"],
+        "env": {"X": "{work}/x"},
+    }])  # fmt: skip
+    st = c.stages[0]
+    steps = campaign.build_steps(c, st)
+    assert [s.tag for s in steps][:4] == [
+        "ds1_s0_T1041",
+        "ds1_s3_T1041",
+        "ds5_s0_T1041",
+        "ds5_s3_T1041",
+    ]
+    a = steps[2].for_core(1)
+    assert a[a.index("--ds") + 1] == "5" and a[-2:] == ["--core", "1"]
+    assert (
+        "--cap-parallel-samples" in a
+        and a[a.index("--max-parallel-samples") + 1] == "1"
+    )
+    assert a[a.index("--dump-steps") + 1].endswith("/d/T1041-5-0")
+    assert "--accuracy-only" in steps[1].argv and "--accuracy-only" not in steps[0].argv
+    assert a[a.index("--lnc") + 1] == "2"
+    env = campaign.stage_env(c, st)
+    assert env["X"] == str(tmp_path / "work" / "x")
+    assert env["NEURON_LOGICAL_NC_CONFIG"] == "2"
+    assert env["TORCH_NEURONX_NEFF_CACHE_DIR"] == str(tmp_path / "work" / "neff_lnc2")
+    assert "PYTHONPATH" not in env  # the default fork is the venv's own copy
+
+
+def test_warmbatch_and_second_repo_steps(tmp_path):
+    c = load(
+        tmp_path,
+        [{"name": "w", "kind": "warmbatch", "lnc": 2, "workers": 4, "budget_s": 60,
+          "groups": [["T1061", "T1037"], ["T1041"]], "seeds": [0, 1], "repo": "upstream",
+          "env": {"BOLTZ_NEURON_CAST_ONCE": "1"}}],
+        repos={"upstream": {"url": "https://example.invalid/u", "ref": "abc", "path": "{work}/up"}},
+    )  # fmt: skip
+    st = c.stages[0]
+    steps = campaign.build_steps(c, st)
+    assert [s.tag for s in steps] == [
+        "g1_ds1_s0",
+        "g1_ds1_s1",
+        "g2_ds1_s0",
+        "g2_ds1_s1",
+    ]
+    a = steps[0].argv
+    assert a[a.index("--only") + 1 : a.index("--only") + 3] == ["T1061", "T1037"]
+    assert f"boltz-neuron={tmp_path / 'work' / 'up'}" in a
+    env = campaign.stage_env(c, st)
+    assert env["PYTHONPATH"].startswith(str(tmp_path / "work" / "up"))
+    assert env["BOLTZ_NEURON_CAST_ONCE"] == "1"
+
+
+def test_bootstrap_restore_and_archive_steps(tmp_path):
+    c = load(
+        tmp_path,
+        [{"name": "b", "kind": "bootstrap", "budget_s": 60},
+         {"name": "r", "kind": "restore_cache", "budget_s": 60, "archives": ["{neff_tag}_x.tgz"]},
+         {"name": "a", "kind": "archive", "budget_s": 60, "lnc": [2]}],
+        msa_prefix="s3://bucket/sp/msas", neff_tag="tagx", region="sa-east-1",
+        repos={"extra": {"url": "https://example.invalid/e", "ref": "r1"}},
+    )  # fmt: skip
+    boot, rest, arch = (campaign.build_steps(c, s) for s in c.stages)
+    assert [s.tag for s in boot] == [
+        "clone_extra",
+        "msas",
+        "inputs",
+        "check_msas",
+        "weights",
+    ]
+    assert boot[1].argv[:3] == ["aws", "s3", "sync"] and boot[1].argv[-2:] == [
+        "--region",
+        "sa-east-1",
+    ]
+    assert "s3://bucket/sp/neff/tagx_x.tgz" in rest[0].argv[2]
+    assert (
+        "tar czf" in arch[0].argv[2]
+        and "s3://bucket/sp/neff/tagx_lnc2_t_a.tgz" in arch[0].argv[2]
+    )
+
+
+# ---------------------------------------------------------------------------- wrap / locks
+
+
+def test_wrap_puts_locks_outside_the_timeout(tmp_path):
+    co = campaign.Coordinated(lock_dir=tmp_path, flock="/fake/flock")
+    locks = campaign.ChipLocks(co)
+    argv = campaign.wrap(
+        ["python", "-m", "harness.run"],
+        timeout_s=900,
+        log=tmp_path / "l.log",
+        lock_prefix=locks.shared_prefix(2, 120),
+        cpus="0,6",
+    )
+    assert argv[:2] == ["sh", "-c"] and argv[4] == str(tmp_path / "l.log")
+    assert argv[5:] == [
+        "/fake/flock", "-s", "-o", "-w", "120", "-E", "75", str(tmp_path / "chip.lock"),
+        "/fake/flock", "-x", "-o", "-w", "120", "-E", "75", str(tmp_path / "core2.lock"),
+        "taskset", "-c", "0,6",
+        "timeout", "--foreground", "--kill-after=30", "900",
+        "python", "-m", "harness.run",
+    ]  # fmt: skip
+
+
+def _coord(tmp_path, stages, now=T0, **co):
+    cfg = {"lock_dir": str(tmp_path / "locks"), "windows": _windows(now),
+           "cpu_sets": {2: "0,6", 3: "1,7"}, "host_cpus": "0,1", "poll_s": 60, **co}  # fmt: skip
+    (tmp_path / "locks").mkdir(exist_ok=True)
+    return load(tmp_path, stages, mode="coordinated", coordinated=cfg)
+
+
+def test_shared_core_steps_take_the_chip_and_core_locks(tmp_path):
+    c = _coord(tmp_path, [
+        {"name": "host", "kind": "shell", "run": ["true"], "budget_s": 60},
+        {"name": "p", "kind": "predict", "lnc": 2, "budget_s": 3600, "timeout_s": 1140,
+         "targets": ["T1041", "T1037", "T1094"], "mode_lock": "shared-core"},
+    ])  # fmt: skip
+    clock = Clock()
+    fake = Fake(clock)
+    assert runner(c, fake, clock).run() == 0
+    calls = [(a, e) for a, e in fake.calls if campaign_inner(a)[0] != "aws"]
+    host_argv = calls[0][0]
+    assert "nice" in host_argv and host_argv[host_argv.index("taskset") + 2] == "0,1"
+    assert "flock" not in " ".join(host_argv)
+    pred = [(a, e) for a, e in calls if "predict" in a]
+    assert len(pred) == 3
+    for a, e in pred:
+        core = a[a.index("--core") + 1]
+        assert a[a.index("-s") + 6] == str(tmp_path / "locks" / "chip.lock")
+        assert str(tmp_path / "locks" / f"core{core}.lock") in a
+        cpus = a[a.index("taskset") + 2]
+        assert cpus == {"2": "0,6", "3": "1,7"}[core]
+        assert timeout_of(a) == 1140 and e["SP_CORE"] == core
+    log = (tmp_path / "locks" / "CHIP_LOCK.md").read_text().splitlines()
+    pat = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ sp (host|core2,core3|chip): .+")
+    assert log and all(pat.match(x) for x in log), log
+    assert any("shared p: 3 steps" in x for x in log)
+
+
+def test_shared_steps_yield_to_another_lanes_want_x(tmp_path):
+    c = _coord(tmp_path, [
+        {"name": "p", "kind": "predict", "lnc": 2, "budget_s": 3600, "targets": ["T1041"],
+         "mode_lock": "shared-core", "cores": [2], "timeout_s": 1140},
+    ])  # fmt: skip
+    other = tmp_path / "locks" / "chip.want_x.qsched"
+    other.touch()
+    clock = Clock()
+
+    def sleep(s):
+        clock.sleep(s)
+        if len(clock.slept) == 3:
+            other.unlink()
+
+    fake = Fake(clock)
+    r = campaign.Runner(
+        c, executor=fake, now=clock.now, sleep=sleep, out=lambda _: None
+    )
+    assert r.run() == 0
+    assert len(clock.slept) == 3 and len(fake.steps()) == 1
+
+
+def test_shared_step_gives_up_when_the_window_closes(tmp_path):
+    c = _coord(tmp_path, [
+        {"name": "p", "kind": "predict", "lnc": 2, "budget_s": 1200, "targets": ["T1041"],
+         "mode_lock": "shared-core", "cores": [2], "timeout_s": 1140},
+    ])  # fmt: skip
+    (tmp_path / "locks" / "chip.want_x.qsched").touch()  # never released
+    clock = Clock()
+    fake = Fake(clock)
+    assert runner(c, fake, clock).run() == 1
+    assert not fake.steps()
+    rec = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]["p"]
+    assert rec["status"] == "incomplete"
+
+
+def test_exclusive_stages_hold_chip_lock_and_announce_want_x(tmp_path):
+    c = _coord(tmp_path, [
+        {"name": "x1", "kind": "predict", "lnc": 2, "budget_s": 600, "targets": ["T1041"]},
+        {"name": "x2", "kind": "predict", "lnc": 2, "budget_s": 600, "targets": ["T1037"]},
+        {"name": "after", "kind": "shell", "run": "true", "budget_s": 60},
+    ])  # fmt: skip
+    locks = tmp_path / "locks"
+    seen = []
+
+    def hook(inner, env):
+        if inner[0] == "bash":  # the host stage after the exclusive ones
+            seen.append(("host", (locks / "chip.want_x.sp").exists()))
+            return
+        fd = os.open(locks / "chip.lock", os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            held = False
+        except BlockingIOError:
+            held = True
+        finally:
+            os.close(fd)
+        seen.append(
+            (
+                held,
+                (locks / "chip.want_x.sp").exists(),
+                (locks / "chip.want_x").exists(),
+            )
+        )
+
+    clock = Clock(T0 + 4 * 3600 + 10)  # inside the exclusive window
+    c.coordinated.windows[1].end = clock.t + 4 * 3600
+    assert runner(c, Fake(clock, hook=hook), clock).run() == 0
+    assert seen == [(True, True, True), (True, True, True), ("host", False)]
+    assert not (locks / "chip.want_x").exists()
+    log = (locks / "CHIP_LOCK.md").read_text()
+    assert (
+        log.count("lock acquired") == 1
+    )  # one hold across consecutive exclusive stages
+    assert "EXCLUSIVE released" in log
+
+
+def test_release_keeps_chip_want_x_while_another_lane_wants_it(tmp_path):
+    co = campaign.Coordinated(lock_dir=tmp_path)
+    locks = campaign.ChipLocks(co)
+    assert locks.acquire_exclusive(time.time() + 5)
+    assert locks._fd is not None and not os.get_inheritable(locks._fd)
+    (tmp_path / "chip.want_x.other").touch()
+    locks.release_exclusive()
+    assert (
+        not (tmp_path / "chip.want_x.sp").exists()
+        and (tmp_path / "chip.want_x").exists()
+    )
+
+
+def test_exclusive_lock_wait_is_bounded(tmp_path):
+    co = campaign.Coordinated(lock_dir=tmp_path)
+    fd = os.open(tmp_path / "chip.lock", os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_SH)  # another lane's shared step
+    try:
+        clock = Clock()
+        locks = campaign.ChipLocks(co, clock.now, clock.sleep)
+        assert not locks.acquire_exclusive(clock.t + 30)
+        assert not (tmp_path / "chip.want_x.sp").exists()
+    finally:
+        os.close(fd)
+
+
+def test_stage_waits_for_its_window(tmp_path):
+    c = _coord(tmp_path, [
+        {"name": "x", "kind": "predict", "lnc": 2, "budget_s": 600, "targets": ["T1041"]},
+    ])  # fmt: skip
+    clock = Clock()  # the exclusive window opens at T0 + 4 h
+    fake = Fake(clock)
+    assert runner(c, fake, clock).run() == 0
+    assert sum(clock.slept) >= 4 * 3600 - 60
+    rec = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]["x"]
+    assert campaign.parse_time(rec["start"]) >= T0 + 4 * 3600
+
+
+# ---------------------------------------------------------------------------- deadline guard
+
+
+def test_deadline_guard_skips_stages_that_cannot_finish(tmp_path):
+    c = load(tmp_path, [
+        shell("fits", budget_s=3600),
+        shell("too_long", budget_s=11 * 3600),  # 1 h in, 11 h left minus 45 min
+        shell("still_fits", budget_s=3600),
+    ])  # fmt: skip
+    clock = Clock()
+    fake = Fake(clock, dur=3600)
+    assert runner(c, fake, clock).run() == 1  # a skipped stage is not ok
+    doc = json.loads((tmp_path / "work" / "stages.json").read_text())
+    st = doc["stages"]
+    assert st["fits"]["status"] == "ok" and st["still_fits"]["status"] == "ok"
+    assert (
+        st["too_long"]["status"] == "skipped"
+        and "deadline guard" in st["too_long"]["reason"]
+    )
+    assert doc["campaigns"]["t"]["stages"]["too_long"] == "skipped"
+
+
+def test_margin_is_configurable_and_defaults_to_45_min(tmp_path):
+    c = load(tmp_path, [shell("a", budget_s=12 * 3600 - 45 * 60)])
+    assert c.margin_s == 2700
+    clock = Clock()
+    assert runner(c, Fake(clock), clock).run() == 0
+    c = load(tmp_path, [shell("a", budget_s=12 * 3600 - 45 * 60 + 1)])
+    clock = Clock()
+    assert runner(c, Fake(clock), clock).run() == 1
+
+
+def test_attempt_timeout_is_capped_at_the_hard_end(tmp_path):
+    c = load(tmp_path, [shell("a", timeout_s=40000, budget_s=60)])
+    clock = Clock(T0 + 11 * 3600)  # 1 h before the deadline; kill margin 10 min
+    fake = Fake(clock)
+    runner(c, fake, clock).run()
+    (argv,) = [a for a, _ in fake.calls if campaign_inner(a)[0] == "bash"]
+    assert timeout_of(argv) == 3000
+
+
+def test_no_step_starts_in_the_last_minute(tmp_path):
+    c = load(tmp_path, [shell("a", budget_s=1, run=["true", "true"])], margin_min=0)
+    clock = Clock(T0 + 12 * 3600 - 600 - 90)
+    fake = Fake(clock, dur=60)
+    assert runner(c, fake, clock).run() == 1
+    assert len(fake.steps()) == 1
+
+
+# ---------------------------------------------------------------------------- retry / timeout
+
+
+def test_retry_after_a_timeout(tmp_path):
+    c = load(tmp_path, [shell("a", retries=1)])
+    clock = Clock()
+    fake = Fake(clock, rcs=[124, 0])
+    assert runner(c, fake, clock).run() == 0
+    res = json.loads(
+        (tmp_path / "work" / "results" / "t" / "a" / "steps.json").read_text()
+    )
+    assert [x["status"] for x in res[0]["attempts"]] == ["timeout", "ok"]
+    assert len(fake.steps()) == 2
+
+
+def test_failures_exhaust_retries_then_stop_skips_all_but_always(tmp_path):
+    c = load(tmp_path, [
+        shell("bad", retries=2, on_fail="stop"),
+        shell("next"),
+        {"name": "fin", "kind": "archive", "budget_s": 60, "lnc": [2], "always": True},
+    ])  # fmt: skip
+    clock = Clock()
+    fake = Fake(clock, rcs=[1, 1, 1])
+    assert runner(c, fake, clock).run() == 1
+    st = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]
+    assert (
+        st["bad"]["status"] == "failed"
+        and st["bad"]["rc"] == 1
+        and st["bad"]["attempts"] == 3
+    )
+    assert (
+        st["next"]["status"] == "skipped"
+        and "stopped after bad" in st["next"]["reason"]
+    )
+    assert st["fin"]["status"] == "ok"
+
+
+def test_check_command_fails_the_stage(tmp_path):
+    c = load(tmp_path, [shell("a", check="exit 3")])
+    clock = Clock()
+    fake = Fake(clock, rcs=[0, 3])
+    assert runner(c, fake, clock).run() == 1
+    st = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]["a"]
+    assert st["status"] == "failed" and st["check_rc"] == 3 and st["rc"] == 3
+
+
+@needs_timeout
+def test_real_timeout_kills_the_whole_tree(tmp_path):
+    pidfile = tmp_path / "bg.pid"
+    cmd = f"sleep 60 & echo $! > {shlex.quote(str(pidfile))}; wait"
+    c = load(tmp_path, [shell("a", cmd, timeout_s=2)])
+    r = campaign.Runner(c, executor=hrun.execute, out=lambda _: None, sync=False)
+    t0 = time.monotonic()
+    assert r.run() == 1
+    assert time.monotonic() - t0 < 30
+    st = json.loads(
+        (tmp_path / "work" / "results" / "t" / "a" / "steps.json").read_text()
+    )
+    assert st[0]["status"] == "timeout"
+    pid = int(pidfile.read_text())
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        out = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        )
+        if out.stdout.strip().startswith("Z") or not out.stdout.strip():
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the backgrounded grandchild survived the step timeout")
+
+
+@needs_timeout
+def test_real_shared_step_through_a_fake_flock(tmp_path):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    flock = bin_ / "flock"
+    flock.write_text(
+        "#!/bin/bash\n"
+        'echo "$*" >> "$FAKE_FLOCK_LOG"\n'
+        'while [ $# -gt 0 ]; do case "$1" in -s|-x|-o) shift;; -w|-E) shift 2;; *) break;; esac; done\n'
+        'shift; exec "$@"\n'
+    )
+    flock.chmod(0o755)
+    flog = tmp_path / "flock.log"
+    os.environ["FAKE_FLOCK_LOG"] = str(flog)
+    try:
+        now = time.time()
+        c = _coord(
+            tmp_path,
+            [shell("s", "echo core=$SP_CORE visible=$NEURON_RT_VISIBLE_CORES > {out}/$SP_CORE.txt",
+                   mode_lock="shared-core", timeout_s=60, budget_s=300)],
+            now=now, flock=str(flock), cpu_sets={}, host_cpus=None,
+        )  # fmt: skip
+        c.deadline = now + 3 * 3600
+        r = campaign.Runner(c, executor=hrun.execute, out=lambda _: None, sync=False)
+        assert r.run() == 0
+    finally:
+        del os.environ["FAKE_FLOCK_LOG"]
+    out = tmp_path / "work" / "results" / "t" / "s"
+    assert (out / "2.txt").read_text().strip() == "core=2 visible=2"
+    lines = flog.read_text().splitlines()
+    locks = tmp_path / "locks"
+    assert (
+        lines[0].startswith("-s -o -w ") and f"-E 75 {locks / 'chip.lock'} " in lines[0]
+    )
+    assert (
+        lines[1].startswith("-x -o -w ")
+        and f"-E 75 {locks / 'core2.lock'} " in lines[1]
+    )
+
+
+# ---------------------------------------------------------------------------- NEFF check
+
+
+def test_cache_hit_check_and_conditional_fallback(tmp_path):
+    c = load(tmp_path, [
+        {"name": "check", "kind": "predict", "lnc": 2, "budget_s": 600, "neff_check": True,
+         "targets": ["T1041", "T1037"], "big_neff_bytes": 1000},
+        {"name": "fallback", "kind": "compile", "lnc": 2, "budget_s": 600, "on_device": True,
+         "targets": ["T1041", "T1037", "T1094"],
+         "when": {"stage": "check", "miss_rate_above": 0.1}},
+    ])  # fmt: skip
+    neff = tmp_path / "work" / "neff_lnc2"
+    n = [0]
+
+    def hook(inner, env):
+        if "predict" not in inner:
+            return
+        n[0] += 1
+        d = neff / "ab" / "cd"
+        d.mkdir(parents=True, exist_ok=True)
+        size = (
+            5000 if "T1037" in inner and n[0] <= 2 else 10
+        )  # T1037 misses a graph NEFF
+        (d / f"k{n[0]}.neff").write_bytes(b"x" * size)
+
+    clock = Clock()
+    fake = Fake(clock, hook=hook)
+    assert runner(c, fake, clock).run() == 0
+    chk = json.loads(
+        (tmp_path / "work" / "results" / "t" / "check" / "neff_check.json").read_text()
+    )
+    assert chk["shapes"] == 2 and chk["misses"] == 1 and chk["missed"] == [["T1037", 1]]
+    targets = [
+        a[a.index("--target-id") + 1] for a in fake.steps() if "--target-id" in a
+    ]
+    assert targets == [
+        "T1041",
+        "T1037",
+        "T1094",
+    ]  # the fallback skips the checked shapes
+    st = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]
+    assert st["fallback"]["archive"]["status"] == "ok"
+    idx = (
+        tmp_path
+        / "work"
+        / "results"
+        / "t"
+        / "fallback"
+        / "neff_lnc2_t_fallback.tgz.index.json"
+    )
+    assert json.loads(idx.read_text())["neffs"] == 3
+
+
+def test_fallback_not_needed_when_the_cache_hits(tmp_path):
+    c = load(tmp_path, [
+        {"name": "check", "kind": "predict", "lnc": 2, "budget_s": 600, "neff_check": True,
+         "targets": ["T1041"]},
+        {"name": "fallback", "kind": "compile", "lnc": 2, "budget_s": 600, "targets": ["T1094"],
+         "when": {"stage": "check", "miss_rate_above": 0.1}},
+    ])  # fmt: skip
+    clock = Clock()
+    fake = Fake(clock)
+    assert runner(c, fake, clock).run() == 0
+    st = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]
+    assert st["fallback"]["status"] == "not-needed"
+    assert len(fake.steps()) == 1
+
+
+# ---------------------------------------------------------------------------- sync, records
+
+
+def test_sync_after_each_stage_and_stages_json_compat(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    hstages.record_boot(
+        work / "stages.json",
+        "trn2",
+        uptime=lambda: 42.0,
+        instance_type=lambda: "trn2.3xlarge",
+    )
+    c = load(tmp_path, [
+        {"name": "cache_restore", "kind": "restore_cache", "budget_s": 60, "archives": ["a.tgz"]},
+        {"name": "comp", "kind": "compile", "lnc": 2, "budget_s": 60, "targets": ["T1041"]},
+    ], region="sa-east-1")  # fmt: skip
+    clock = Clock()
+    fake = Fake(clock, dur=30)
+    assert runner(c, fake, clock).run() == 0
+    s3 = [" ".join(a) for a in fake.s3()]
+    assert any(
+        f"sync {work}/results/t/cache_restore/ s3://bucket/sp/results/t/cache_restore/"
+        in x
+        for x in s3
+    )
+    assert any(
+        "cp " + str(work / "stages.json") + " s3://bucket/sp/stages/t.json" in x
+        for x in s3
+    )
+    assert s3 and all(x.endswith("--region sa-east-1") for x in s3)
+    tar = [a for a in fake.steps() if a[0] == "bash" and "tar czf" in a[2]]
+    assert len(tar) == 1 and "s3://bucket/sp/neff/neff_lnc2_t_comp.tgz" in tar[0][2]
+    doc = hstages._load(work / "stages.json")
+    assert (
+        doc["stages"]["boot"]["wall_s"] == 42.0
+        and doc["instance_type"] == "trn2.3xlarge"
+    )
+    total, used = hstages.billed_seconds(doc)
+    assert used == ["boot", "cache_restore"] and total == 42.0 + 30
+
+
+def test_no_sync_runs_no_s3_commands(tmp_path):
+    c = load(tmp_path, [shell("a")])
+    clock = Clock()
+    fake = Fake(clock)
+    assert runner(c, fake, clock, sync=False).run() == 0
+    assert not fake.s3()
+
+
+def test_resume_skips_stages_already_ok(tmp_path):
+    c = load(tmp_path, [shell("a"), shell("b")])
+    clock = Clock()
+    fake = Fake(clock, rcs=[0, 1])
+    assert runner(c, fake, clock).run() == 1
+    fake2 = Fake(clock)
+    assert runner(c, fake2, clock, resume=True).run() == 0
+    assert len(fake2.steps()) == 1
+
+
+# ---------------------------------------------------------------------------- completion file
+
+
+def test_completion_file_on_success_and_on_a_crash(tmp_path):
+    c = load(tmp_path, [shell("a"), shell("b")])
+    clock = Clock()
+    assert runner(c, Fake(clock), clock).run() == 0
+    done = json.loads((tmp_path / "done.json").read_text())
+    assert done == {**done, "campaign": "t", "rc": 0, "stages": {"a": "ok", "b": "ok"}}
+    (tmp_path / "done.json").unlink()
+
+    def boom(argv, env):
+        raise RuntimeError("executor bug")
+
+    with pytest.raises(RuntimeError):
+        runner(c, boom, clock).run()
+    assert json.loads((tmp_path / "done.json").read_text())["rc"] == 1
+
+
+def test_completion_file_after_a_signal(tmp_path):
+    c = load(tmp_path, [shell("a"), shell("b")])
+    clock = Clock()
+
+    def hook(inner, env):
+        raise campaign.Interrupted(15)
+
+    r = runner(c, Fake(clock, hook=hook), clock)
+    assert r.run() == 143
+    done = json.loads((tmp_path / "done.json").read_text())
+    assert done["rc"] == 143 and done["stages"] == {"a": "interrupted"}
+
+
+def _run_sh(tmp_path, *args, env=None):
+    e = {**os.environ, **(env or {})}
+    return subprocess.run(
+        ["bash", str(RUN_SH), *args], capture_output=True, text=True, env=e, timeout=120
+    )
+
+
+def test_run_sh_writes_the_completion_file_when_the_clone_fails(tmp_path):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "git").write_text("#!/bin/sh\nexit 1\n")
+    (bin_ / "git").chmod(0o755)
+    done = tmp_path / "done.json"
+    p = _run_sh(tmp_path, "--block", "example-trn2-block", "--harness-sha", "deadbeef",
+                "--fork-ref", "x", "--work", str(tmp_path / "w"), "--completion-file", str(done),
+                env={"PATH": f"{bin_}:{os.environ['PATH']}"})  # fmt: skip
+    assert p.returncode != 0
+    doc = json.loads(done.read_text())
+    assert doc["rc"] != 0 and doc["stage"] == "run.sh"
+
+
+def test_run_sh_rejects_bad_arguments_but_still_completes(tmp_path):
+    done = tmp_path / "done.json"
+    p = _run_sh(tmp_path, "--work", str(tmp_path / "w"), "--completion-file", str(done))
+    assert p.returncode == 2 and json.loads(done.read_text())["rc"] == 2
+
+
+@needs_timeout
+def test_run_sh_runs_a_campaign_end_to_end(tmp_path):
+    block = tmp_path / "tiny.yaml"
+    block.write_text(yaml.safe_dump({
+        "campaign": "tiny", "deadline": "${SP_DEADLINE}",
+        "stages": [{"name": "hello", "kind": "shell", "budget_s": 60, "timeout_s": 60,
+                    "run": "echo hello > {out}/hello.txt"}],
+    }))  # fmt: skip
+    done = tmp_path / "done.json"
+    w = tmp_path / "w"
+    p = _run_sh(tmp_path, "--block", str(block), "--harness-dir", str(ROOT.parents[1]),
+                "--python", sys.executable, "--work", str(w), "--completion-file", str(done),
+                "--no-sync", "--deadline", "+3h")  # fmt: skip
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (w / "results" / "tiny" / "hello" / "hello.txt").read_text() == "hello\n"
+    doc = json.loads(done.read_text())
+    assert doc["rc"] == 0 and doc["stages"] == {"hello": "ok"}
+
+
+def test_run_sh_dry_run_changes_nothing(tmp_path):
+    p = _run_sh(tmp_path, "--block", "example-g7e", "--harness-dir", str(ROOT.parents[1]),
+                "--platform", "gpu", "--python", sys.executable, "--work", str(tmp_path / "w"),
+                "--completion-file", str(tmp_path / "d"), "--dry-run")  # fmt: skip
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "would run:" in p.stdout and "drift_check" in p.stdout
+    assert not (tmp_path / "w").exists() and not (tmp_path / "d").exists()
+
+
+# ---------------------------------------------------------------------------- dry run, helpers
+
+
+def test_dry_run_prints_the_schedule_and_runs_nothing(tmp_path, capsys):
+    p = write_cfg(
+        tmp_path, [shell("short", budget_s=3600), shell("huge", budget_s=13 * 3600)]
+    )
+
+    def never(argv, env):
+        raise AssertionError("dry run executed something")
+
+    rc = campaign.main(
+        ["run", str(p), "--dry-run", "--start", "2030-01-01T00:00:00Z"], executor=never
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert re.search(r"short\s+shell\s+none\s+1\s+1:00:00", out)
+    assert re.search(r"huge .* SKIP: deadline guard", out)
+    assert "2030-01-01T01:00:00Z" in out and "1 stage(s) would be skipped" in out
+    assert not (tmp_path / "work").exists() and not (tmp_path / "done.json").exists()
+
+
+def test_run_requires_a_deadline_and_prefixes(tmp_path, capsys):
+    p = write_cfg(tmp_path, [shell("a")], deadline=None, s3_prefix=None)
+    assert campaign.main(["run", str(p)], executor=Fake()) == 2
+    err = capsys.readouterr().err
+    assert "a deadline" in err and "an S3 results prefix" in err
+
+
+def test_compare_identical_and_userdata(tmp_path):
+    for t, s in (("T1041", 8.0), ("T1037", 12.0)):
+        d = tmp_path / "r" / t
+        d.mkdir(parents=True)
+        (d / "result.json").write_text(
+            json.dumps({"status": "measured", "target_id": t, "model_s": s})
+        )
+    ok = campaign.compare(tmp_path / "r", {"T1041": 7.5, "T1037": 12.5}, 0.10)
+    assert ok["within"]
+    bad = campaign.compare(tmp_path / "r", {"T1041": 7.0, "T1094": 1.0}, 0.10)
+    assert not bad["within"] and bad["targets"]["T1094"]["missing"]
+    assert (
+        campaign.main(
+            ["compare", "--results", str(tmp_path / "r"), "--expect", "T1041=5"]
+        )
+        == 3
+    )
+
+    for root, txt in (("a", "same"), ("b", "same")):
+        f = tmp_path / root / "x" / "T_model_0.cif"
+        f.parent.mkdir(parents=True)
+        f.write_text(txt)
+    assert campaign.identical(tmp_path / "a", tmp_path / "b")["ok"]
+    (tmp_path / "b" / "x" / "T_model_0.cif").write_text("other")
+    res = campaign.identical(tmp_path / "a", tmp_path / "b")
+    assert not res["ok"] and res["differ"] == ["x/T_model_0.cif"]
+    assert not campaign.identical(tmp_path / "a", tmp_path / "missing")["ok"]
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["userdata.sh", "spawn/trn2-capacity-block.yaml", "spawn/x86-compile.yaml",
+     "spawn/g7e.yaml", "spawn/iam-s3-prefix.json"],
+)  # fmt: skip
+def test_templates_render_completely(template, tmp_path, capsys):
+    path = ROOT / "infra" / "campaign" / template
+    tpl = path.read_text()
+    body = "\n".join(ln.split("#", 1)[0] for ln in tpl.splitlines())
+    names = sorted(set(campaign.PLACEHOLDER_TOKEN.findall(body)))
+    assert names, "a template without placeholders"
+    with pytest.raises(campaign.ConfigError, match="unset placeholders"):
+        campaign.render(tpl, {names[0]: "x"} if len(names) > 1 else {})
+    sets = [f"{n}=v-{n.lower()}" for n in names]
+    assert campaign.main(["render", "--template", str(path), "--set", *sets]) == 0
+    out = capsys.readouterr().out
+    assert all(f"v-{n.lower()}" in out for n in names)
+    if template.endswith(".yaml"):
+        doc = yaml.safe_load(out)
+        assert doc["on_complete"] == "terminate"
+        assert doc["completion_file"] == "/var/tmp/sp-campaign.done"
+        assert set(doc) <= LAGOTTO_KEYS, set(doc) - LAGOTTO_KEYS
+    if template.endswith(".json"):
+        pol = json.loads(out)
+        res = [r for s in pol["Statement"] for r in _list(s["Resource"])]
+        assert "arn:aws:s3:::v-bucket/v-prefix/*" in res and "arn:aws:s3:::*" not in res
+
+
+def _list(x):
+    return x if isinstance(x, list) else [x]
+
+
+# lagotto's accepted spawn-config keys (lagotto README, spawn-config-keys block)
+LAGOTTO_KEYS = {
+    "name", "instance_type", "region", "ami", "spot", "ttl", "idle_timeout", "on_complete",
+    "pre_stop", "pre_stop_timeout", "completion_file", "command", "user_data", "user_data_file",
+    "iam_policy", "iam_role", "iam_policy_file", "iam_policy_document", "volume_size",
+    "reservation_id", "capacity_block", "spot_max_price", "cost_limit", "key_name",
+    "session_timeout", "tags",
+}  # fmt: skip
+
+
+def test_parse_time_forms():
+    assert campaign.parse_time("2030-01-01T00:00Z") == T0
+    assert campaign.parse_time("2030-01-01 00:00") == T0
+    assert campaign.parse_time("+2h", now=T0) == T0 + 7200
+    assert campaign.parse_time("+90m", now=T0) == T0 + 5400
+    assert campaign.hms(3725) == "1:02:05"
+
+
+# ---------------------------------------------------------------------------- launch.py fallback
+
+
+def test_launch_py_appends_campaign_user_data(tmp_path):
+    import importlib.util
+
+    path = ROOT / "infra" / "launch.py"
+    spec = importlib.util.spec_from_file_location("launch", path)
+    launch = importlib.util.module_from_spec(spec)
+    sys.modules["launch"] = launch
+    spec.loader.exec_module(launch)
+    ud = tmp_path / "ud.sh"
+    ud.write_text("#!/bin/bash\necho campaign\n")
+    text = launch.user_data(24, None, ud.read_text())
+    lines = text.splitlines()
+    assert lines[0] == "#!/bin/bash" and lines[1] == "shutdown -h +1440"
+    assert lines[-1] == "echo campaign" and text.count("#!/bin/bash") == 1
+    cfg = launch.load_hosts()
+    argv = launch.plan(
+        "trn2", cfg, ami="ami-1", reservation_id="cr-0abc", user_data_file=ud
+    )
+    assert "echo campaign" in argv[argv.index("--user-data") + 1]
+    cfg["hosts"]["trn2"]["launcher"] = "spawn"
+    argv = launch.plan(
+        "trn2", cfg, ami="ami-1", reservation_id="cr-0abc", user_data_file=ud
+    )
+    assert argv[argv.index("--user-data-file") + 1] == str(ud)
+
+
+def test_bootstrap_msa_check(tmp_path):
+    c = load(tmp_path, [{"name": "b", "kind": "bootstrap", "budget_s": 60}])
+    (step,) = [s for s in campaign.build_steps(c, c.stages[0]) if s.tag == "check_msas"]
+    msas = tmp_path / "work" / "msas"
+    msas.mkdir(parents=True)
+    p = subprocess.run(step.argv, capture_output=True, text=True)
+    assert p.returncode == 1 and "MSAs missing:" in p.stdout
+    ids = {ch["msa_id"] for t in json.loads(c.targets_json.read_text())["targets"]
+           for ch in t["chains"] if ch["entity"] == "protein"}  # fmt: skip
+    for i in ids:
+        (msas / f"{i}.a3m").write_text(">q\nA\n")
+    p = subprocess.run(step.argv, capture_output=True, text=True)
+    assert p.returncode == 0 and "MSAs ok" in p.stdout
+
+
+@needs_timeout
+def test_sigterm_stops_the_campaign_and_still_completes(tmp_path):
+    pidfile = tmp_path / "sleep.pid"
+    cmd = f"sleep 120 & echo $! > {shlex.quote(str(pidfile))}; wait"
+    p = write_cfg(tmp_path, [shell("long", cmd, timeout_s=600), shell("never")])
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "harness.campaign", "run", str(p), "--no-sync"],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    end = time.monotonic() + 30
+    while not (pidfile.exists() and pidfile.read_text().strip()):
+        assert time.monotonic() < end, "the step never started"
+        time.sleep(0.1)
+    proc.terminate()
+    assert proc.wait(timeout=60) == 143
+    done = json.loads((tmp_path / "done.json").read_text())
+    assert done["rc"] == 143 and done["stages"] == {"long": "interrupted"}
+    pid = int(pidfile.read_text())
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        st = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True
+        )
+        if not st.stdout.strip() or st.stdout.strip().startswith("Z"):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the step's grandchild outlived the campaign")

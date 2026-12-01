@@ -1,0 +1,233 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# Block 1 (#135) skeleton for harness.campaign: one 24 h trn2.3xlarge Capacity Block we own
+# (mode: exclusive), or the same stages run as coordinator-assigned windows on a shared box
+# (mode: coordinated). Budgets are estimates for the request taken to the coordinator.
+#
+#   python -m harness.campaign run infra/campaign/blocks/example-trn2-block.yaml --dry-run -v
+#
+# ${SP_*} values come from run.sh or the CLI; prefixes, IDs and prices never live here.
+# <NAME> placeholders must be filled before a real run (the runner refuses otherwise).
+campaign: trn2-block1
+platform: neuron
+role: trn2
+mode: ${SP_MODE:-exclusive}
+deadline: ${SP_DEADLINE}            # the block end (11:30 UTC for Capacity Blocks)
+margin_min: 45                       # never start a stage that can't finish by deadline - 45 min
+kill_margin_min: 10                  # no step runs past deadline - 10 min
+work: ${SP_WORK:-/home/ubuntu/sp-campaign}
+s3_prefix: ${SP_S3_PREFIX}           # results, stages.json, logs
+neff_prefix: ${SP_NEFF_PREFIX}       # NEFF archives (restored first, archived last)
+msa_prefix: ${SP_MSA_PREFIX}         # the published MSAs (bootstrap syncs them)
+region: ${SP_REGION}
+completion_file: ${SP_COMPLETION_FILE:-/var/tmp/sp-campaign.done}
+neff_tag: ${SP_NEFF_TAG:-bn-sp-integration-sdk233}
+
+repos:
+  boltz-neuron: {path: "{work}/boltz-neuron"}     # the fork at --fork-ref (cloned by run.sh)
+  upstream:                                       # flags-off identity reference (#130)
+    url: https://github.com/jimburtoft/boltz-neuron
+    ref: 0bf4095
+    path: "{work}/upstream"
+  trnsci:                                         # warm_neuron_cache.py (manifest for #113)
+    url: https://github.com/trnsci/trnsci
+    ref: main                                     # pin a commit for a real block
+    path: "{work}/trnsci"
+
+# Used only with mode: coordinated. The windows are the coordinator's assignment (examples here);
+# CPU sets are one physical core per shared NeuronCore (window 9).
+coordinated:
+  lock_dir: /home/ubuntu
+  lane: sp
+  cpu_sets: {2: "0,6", 3: "1,7"}
+  host_cpus: "0,1"
+  shared_step_max_s: 1140
+  windows:
+    - {lock: host,        start: "2026-12-08T13:00:00Z", end: "2026-12-08T14:30:00Z"}
+    - {lock: exclusive,   start: "2026-12-08T14:30:00Z", end: "2026-12-08T16:00:00Z"}
+    - {lock: shared-core, start: "2026-12-08T16:00:00Z", end: "2026-12-09T01:00:00Z", cores: [2, 3]}
+    - {lock: exclusive,   start: "2026-12-09T01:00:00Z", end: "2026-12-09T09:30:00Z"}
+    - {lock: host,        start: "2026-12-09T09:30:00Z", end: "2026-12-09T10:30:00Z"}
+
+defaults:
+  lnc: 2
+  seeds: [0]
+  ds: [1]
+  retries: 1
+  timeout_s: 1140
+
+# The 20 CASP14 targets in window 9's three warmbatch groups: <= 2 shapes per worker at x4.
+x-groups: &casp14_groups
+  - [T1061, T1037, T1096, T1094]
+  - [T1027, T1029, T1031, T1033, T1038, T1039, T1040, T1041]
+  - [T1042, T1043, T1047s1, T1049, T1064, T1070, T1074, T1090]
+x-ab: &ab
+  kind: predict
+  targets: [T1041, T1037, T1061]
+  workers: 3
+  mode_lock: exclusive
+  budget_s: 1200
+x-tuned-env: &tuned_env
+  BOLTZ_NEURON_CAST_ONCE: "1"
+  BOLTZ_NEURON_SKIP_NULL_GUIDANCE: "1"
+
+stages:
+  - name: bootstrap
+    kind: bootstrap                  # clone extra repos, MSAs, inputs, Boltz weights
+    budget_s: 1800
+    timeout_s: 1800
+    retries: 1
+    run:
+      - "{py} -c 'import boltz_neuron, torch_neuronx; print(boltz_neuron.__file__, torch_neuronx.__version__)'"
+
+  - name: cache_restore_lnc2         # billed as cache_restore by harness.cost_table
+    kind: restore_cache
+    budget_s: 900
+    timeout_s: 1800
+    on_fail: continue                # a missing archive only means more on-box compiles
+    lnc: 2
+    archives: ["{neff_tag}_lnc2_x86-compile_compile_lnc2_tuned.tgz"]
+
+  # Before anything else on the device: are the off-box NEFFs hit? (#113: compile-only and on-box
+  # compiles produced different NEFF sets.) One predict per shape, one at a time; a shape misses if
+  # it compiled a NEFF of at least big_neff_bytes on the device.
+  - name: cache_hit_check
+    kind: predict
+    neff_check: true
+    big_neff_bytes: 500000
+    targets: [T1041, T1037, T1061]
+    ds: [1, 5]
+    workers: 1
+    retries: 0
+    mode_lock: exclusive
+    budget_s: 2400
+
+  # Reproduce as published on 2 targets; stop if > 10 % off window 9 (fill in its model_s).
+  - name: repro_published
+    kind: warmbatch
+    groups: [[T1041, T1037]]
+    workers: 2
+    mode_lock: exclusive
+    timeout_s: 1800
+    budget_s: 1500
+    on_fail: stop
+    check: "{py} -m harness.campaign compare --results {out} --tol 0.10 --expect T1041=<W9_T1041_MODEL_S> T1037=<W9_T1037_MODEL_S>"
+
+  # Fallback (#134): compile on the box only if the off-box cache missed materially, and only the
+  # shapes the hit check did not already compile.
+  - name: compile_missing_lnc2
+    kind: compile
+    on_device: true
+    when: {stage: cache_hit_check, miss_rate_above: 0.10}
+    targets: [T1031, T1033, T1064, T1029, T1040, T1049, T1043, T1039, T1027, T1038, T1090, T1074,
+              T1047s1, T1041, T1042, T1070, T1037, T1096, T1094, T1061]
+    ds: [1, 5]
+    workers: 2                       # ~40 GB host RAM per compile
+    mode_lock: shared-core
+    budget_s: 10800
+
+  - name: toolchain_manifest         # for the next off-box compile's `check` (one probe compile)
+    kind: shell
+    mode_lock: shared-core
+    budget_s: 600
+    timeout_s: 600
+    run: ["{py} {repo_trnsci}/scripts/warm_neuron_cache.py manifest -o {out}/trn2-lnc2.json"]
+
+  # Flags off must be bit-identical to an upstream checkout on 3 targets (#130).
+  - name: identity_fork
+    kind: predict
+    targets: [T1041, T1037, T1094]
+    mode_lock: shared-core
+    budget_s: 1800
+  - name: identity_upstream
+    kind: predict
+    repo: upstream
+    targets: [T1041, T1037, T1094]
+    mode_lock: shared-core
+    budget_s: 1800
+    check: "{py} -m harness.campaign identical {work}/results/{campaign}/identity_fork {out}"
+
+  # Fused diffusion step (#131): compile both rounding modes on the box.
+  - name: fused_compile_parity
+    kind: compile
+    on_device: true
+    env: {BOLTZ_NEURON_FUSED_STEP: "1"}
+    targets: [T1041, T1037, T1061]
+    ds: [1, 5]
+    workers: 2
+    mode_lock: shared-core
+    budget_s: 3600
+  - name: fused_compile_fp32
+    kind: compile
+    on_device: true
+    env: {BOLTZ_NEURON_FUSED_STEP: fp32}
+    targets: [T1041, T1037, T1061]
+    ds: [1, 5]
+    workers: 2
+    mode_lock: shared-core
+    budget_s: 3600
+
+  # Profiles (#74): K-24, trimul and the tail are in the flags-off profile; then the fused step.
+  - name: profile_flags_off
+    kind: profile
+    targets: [T1037]
+    mode_lock: shared-core
+    budget_s: 1500
+  - name: profile_fused
+    kind: profile
+    env: {BOLTZ_NEURON_FUSED_STEP: "1"}
+    targets: [T1037]
+    mode_lock: shared-core
+    budget_s: 1500
+
+  - name: dumps_ds5                  # per-step coordinates at ds=5 (#106 diagnostics)
+    kind: predict
+    targets: [T1037, T1061]
+    ds: [5]
+    args: ["--dump-steps", "{out}/dumps/{target}-ds{ds}-s{seed}"]
+    mode_lock: shared-core
+    budget_s: 2400
+
+  # Fused-step A/B, both rounding modes, including T1061; r2 runs in reverse order.
+  - {<<: *ab, name: ab_r1_off}
+  - {<<: *ab, name: ab_r1_parity, env: {BOLTZ_NEURON_FUSED_STEP: "1"}}
+  - {<<: *ab, name: ab_r1_fp32, env: {BOLTZ_NEURON_FUSED_STEP: fp32}}
+  - {<<: *ab, name: ab_r2_fp32, env: {BOLTZ_NEURON_FUSED_STEP: fp32}}
+  - {<<: *ab, name: ab_r2_parity, env: {BOLTZ_NEURON_FUSED_STEP: "1"}}
+  - {<<: *ab, name: ab_r2_off}
+
+  - name: k24_sweep                  # the fork's K-24 microbenchmark sweep
+    kind: shell
+    mode_lock: exclusive
+    budget_s: 3600
+    timeout_s: 3300
+    retries: 0
+    run: ["{py} {bn}/scripts/k24_bench.py --lnc 2 --out {out}"]
+
+  # Primary rows: as published (flags off) and port-tuned, LNC=2 x4, ds=1, seeds 0 and 1.
+  - name: rows_published
+    kind: warmbatch
+    groups: *casp14_groups
+    workers: 4
+    seeds: [0, 1]
+    mode_lock: exclusive
+    timeout_s: 2400
+    budget_s: 7200
+  - name: rows_tuned
+    kind: warmbatch
+    groups: *casp14_groups
+    workers: 4
+    seeds: [0, 1]
+    env: *tuned_env
+    mode_lock: exclusive
+    timeout_s: 2400
+    budget_s: 7200
+
+  - name: archive_final              # NEFFs compiled on the box, for the next block
+    kind: archive
+    lnc: [2]
+    always: true
+    budget_s: 1200
+    timeout_s: 1800
+    retries: 0
