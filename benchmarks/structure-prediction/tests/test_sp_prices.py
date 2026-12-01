@@ -60,3 +60,44 @@ def test_fetch_records_each_basis_and_why_one_is_missing(tmp_path):
         prices.fetch(
             ["g7e.2xlarge"], pricing=FakePricing(), ec2_for=lambda r: _SpotEC2()
         )
+
+
+class _WeekEC2(FakeEC2):
+    """Two AZs over a week, two pages. 2b is mostly dear but reads cheap right now."""
+
+    def __init__(self, now):
+        super().__init__()
+        self.now, self.calls = now, []
+
+    def describe_spot_price_history(self, **kw):
+        self.calls.append(kw)
+        n = self.now
+        h = dt.timedelta(hours=1)
+        if "NextToken" not in kw:
+            return {"NextToken": "p2", "SpotPriceHistory": [
+                {"AvailabilityZone": "x-1a", "SpotPrice": "9.99", "Timestamp": n - dt.timedelta(days=9)},
+                {"AvailabilityZone": "x-1a", "SpotPrice": "1.60", "Timestamp": n - dt.timedelta(days=6)},
+            ]}  # fmt: skip
+        return {"SpotPriceHistory": [
+            {"AvailabilityZone": "x-1b", "SpotPrice": "1.90", "Timestamp": n - dt.timedelta(days=7)},
+            {"AvailabilityZone": "x-1b", "SpotPrice": "0.53", "Timestamp": n - h},
+        ]}  # fmt: skip
+
+
+def test_spot_is_the_lowest_az_seven_day_median_not_one_reading():
+    now = dt.datetime(2026, 11, 30, 6, tzinfo=dt.UTC)
+    ec2 = _WeekEC2(now)
+    sp = prices.spot_median(ec2, "g7e.2xlarge", now)
+    # x-1a: 9.99 for its first day inside the window, then 1.60 for 6 days -> median 1.60
+    # x-1b: 1.90 for 7 days less an hour, then 0.53 for the last hour -> median 1.90
+    assert sp["per_az_median"] == {"x-1a": 1.60, "x-1b": 1.90}
+    assert sp["usd_per_hour"] == 1.60 and sp["availability_zone"] == "x-1a"
+    assert sp["latest"] == {"usd_per_hour": 0.53, "availability_zone": "x-1b",
+                            "timestamp": (now - dt.timedelta(hours=1)).isoformat()}  # fmt: skip
+    assert sp["window_days"] == 7 and len(ec2.calls) == 2  # paginated
+    assert ec2.calls[0]["StartTime"] == now - dt.timedelta(days=7)
+
+
+def test_weighted_median():
+    assert prices.weighted_median([(3.0, 1), (1.0, 1), (2.0, 1)]) == 2.0
+    assert prices.weighted_median([(1.0, 1), (5.0, 3)]) == 5.0
