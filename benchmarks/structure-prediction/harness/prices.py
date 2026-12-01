@@ -7,7 +7,11 @@
 
 Per instance type and region, each fetched live and never hard-coded:
 * on_demand:      Price List API (Linux, shared tenancy), $/h;
-* spot:           the lowest of the latest Linux/UNIX spot price in each AZ, with that AZ;
+* spot:           the time-weighted median Linux/UNIX spot price over the last 7 days in each
+                  AZ, and the lowest of those (with its AZ). A single reading can be an
+                  outlier: on 2026-11-30 g7e.2xlarge was $0.53/h in us-west-2b against
+                  $1.57-2.15/h in the other zones. The lowest latest reading is kept beside it
+                  under "latest";
 * capacity_block: the cheapest 24 h Capacity Block offering, as an effective $/h (upfront fee /
                   hours; assumes the whole block is used).
 A price that is not offered (trn2.3xlarge has no on-demand or spot) is null with the reason
@@ -21,37 +25,102 @@ import argparse
 import datetime as dt
 import json
 import sys
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from harness.manifest import _try, capacity_block_price, on_demand_price
 
-PRICES_SCHEMA = "sp-prices/1.0"
+PRICES_SCHEMA = (
+    "sp-prices/1.1"  # 1.1: spot is a 7-day median (was the lowest latest reading)
+)
+SPOT_WINDOW = dt.timedelta(days=7)
 
 
-def lowest_spot(ec2: Any, instance_type: str, now: dt.datetime) -> dict[str, Any]:
-    """Lowest of the most recent Linux/UNIX spot price per AZ (last 6 hours)."""
-    resp = ec2.describe_spot_price_history(
-        InstanceTypes=[instance_type],
-        ProductDescriptions=["Linux/UNIX"],
-        StartTime=now - dt.timedelta(hours=6),
-        MaxResults=1000,
-    )
-    latest: dict[str, Any] = {}
-    for rec in resp.get("SpotPriceHistory", []):
-        az = rec["AvailabilityZone"]
-        if az not in latest or rec["Timestamp"] > latest[az]["Timestamp"]:
-            latest[az] = rec
-    if not latest:
+def _spot_history(
+    ec2: Any, instance_type: str, start: dt.datetime, end: dt.datetime
+) -> list[dict[str, Any]]:
+    """Every Linux/UNIX spot price record in [start, end], all pages."""
+    recs: list[dict[str, Any]] = []
+    token = None
+    while True:
+        kw: dict[str, Any] = {
+            "InstanceTypes": [instance_type],
+            "ProductDescriptions": ["Linux/UNIX"],
+            "StartTime": start,
+            "EndTime": end,
+            "MaxResults": 1000,
+        }
+        if token:
+            kw["NextToken"] = token
+        resp = ec2.describe_spot_price_history(**kw)
+        recs += resp.get("SpotPriceHistory", [])
+        token = resp.get("NextToken")
+        if not token:
+            return recs
+
+
+def _as_dt(t: Any) -> dt.datetime:
+    return t if isinstance(t, dt.datetime) else dt.datetime.fromisoformat(str(t))
+
+
+def weighted_median(segments: Sequence[tuple[float, float]]) -> float:
+    """Median of (value, weight) pairs: the lowest value with at least half the weight at or below it."""
+    total = sum(w for _, w in segments)
+    acc = 0.0
+    ordered = sorted(segments)
+    for v, w in ordered:
+        acc += w
+        if acc >= total / 2:
+            return v
+    return ordered[-1][0]
+
+
+def spot_median(
+    ec2: Any, instance_type: str, now: dt.datetime, window: dt.timedelta = SPOT_WINDOW
+) -> dict[str, Any]:
+    """Time-weighted median spot price per AZ over `window`; the lowest AZ's, plus the latest.
+
+    Each record holds from its timestamp until the next record in the same AZ (or now), clipped
+    to the window.
+    """
+    start = now - window
+    by_az: dict[str, list[tuple[dt.datetime, float]]] = defaultdict(list)
+    for rec in _spot_history(ec2, instance_type, start, now):
+        by_az[rec["AvailabilityZone"]].append(
+            (_as_dt(rec["Timestamp"]), float(rec["SpotPrice"]))
+        )
+    medians: dict[str, float] = {}
+    latest: dict[str, tuple[dt.datetime, float]] = {}
+    for az, recs in by_az.items():
+        recs.sort()
+        segs = []
+        for k, (t, price) in enumerate(recs):
+            a = max(t, start)
+            b = min(recs[k + 1][0] if k + 1 < len(recs) else now, now)
+            if b > a:
+                segs.append((price, (b - a).total_seconds()))
+        if segs:
+            medians[az] = weighted_median(segs)
+        latest[az] = recs[-1]
+    if not medians:
         raise ValueError(f"no spot price history for {instance_type}")
-    best = min(latest.values(), key=lambda r: float(r["SpotPrice"]))
-    ts = best["Timestamp"]
+    az = min(medians, key=lambda z: medians[z])
+    lo = min(latest, key=lambda z: latest[z][1])
     return {
-        "usd_per_hour": float(best["SpotPrice"]),
-        "availability_zone": best["AvailabilityZone"],
-        "timestamp": ts.isoformat() if hasattr(ts, "isoformat") else ts,
-        "source": "ec2:DescribeSpotPriceHistory (lowest AZ)",
+        "usd_per_hour": medians[az],
+        "availability_zone": az,
+        "basis": f"{window.days}-day time-weighted median, lowest AZ",
+        "window_days": window.days,
+        "window_start": start.isoformat(),
+        "per_az_median": dict(sorted(medians.items())),
+        "latest": {
+            "usd_per_hour": latest[lo][1],
+            "availability_zone": lo,
+            "timestamp": latest[lo][0].isoformat(),
+        },
+        "source": "ec2:DescribeSpotPriceHistory",
     }
 
 
@@ -65,7 +134,7 @@ def _one(
         "on_demand": _try(
             errors, "on_demand", lambda: on_demand_price(pricing, itype, region)
         ),
-        "spot": _try(errors, "spot", lambda: lowest_spot(ec2, itype, t)),
+        "spot": _try(errors, "spot", lambda: spot_median(ec2, itype, t)),
         "capacity_block": _try(
             errors, "capacity_block", lambda: capacity_block_price(ec2, itype)
         ),
@@ -116,6 +185,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{k} {p[k]['usd_per_hour']:.4f}" if p[k] else f"{k} —"
             for k in ("on_demand", "spot", "capacity_block")
         ]
+        lat = (p["spot"] or {}).get("latest")
+        if lat:
+            cols.append(
+                f"spot latest {lat['usd_per_hour']:.4f} ({lat['availability_zone']})"
+            )
         print(spec, "|", ", ".join(cols))
     return 0
 

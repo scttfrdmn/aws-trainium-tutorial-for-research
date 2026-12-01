@@ -139,7 +139,9 @@ def _price_info(
 
     The run manifest's prices come first. Where the manifest has none (the price lookup failed
     on the host), `fallback` (a `harness.prices fetch` document) fills them, and the row's
-    price_source says so.
+    price_source says so. Spot is the exception: a fallback spot that is a windowed median
+    (sp-prices/1.1) replaces the manifest's single run-time reading, so every platform's spot
+    rows share one basis.
     """
     info: dict[str, Any] = dict.fromkeys(
         ("inst", "region", "od", "spot", "cb", "source")
@@ -164,9 +166,14 @@ def _price_info(
             v = (fb.get(key) or {}).get("usd_per_hour")
             if info[k] is None and v is not None:
                 info[k], used = v, True
+        sp = fb.get("spot") or {}
+        median = sp.get("window_days") and sp.get("usd_per_hour") is not None
+        if median and info["spot"] != sp["usd_per_hour"]:
+            info["spot"], used = sp["usd_per_hour"], True
         if used:
             src.append(
                 f"prices.json fetched {str(fallback.get('fetched_at', ''))[:10]}"
+                + (f" (spot: {sp['window_days']}-day median)" if median else "")
             )
     info["source"] = " + ".join(src) or None
     return info
