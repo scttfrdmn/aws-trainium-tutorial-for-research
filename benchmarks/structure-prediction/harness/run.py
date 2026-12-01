@@ -185,6 +185,15 @@ def _oracle_fp32_error(timing: dict[str, Any]) -> str | None:
     return None
 
 
+def manifest_environ(cfg: backends.RunConfig) -> dict[str, str]:
+    """The environment a run's manifest records: the harness's own plus its tuning flags.
+
+    The tuning flags the harness sets (e.g. --skip-null-guidance) reach every child of the run,
+    so the manifest's `env` names them beside any set in the shell (harness.cost_table, #138).
+    """
+    return {**os.environ, **backends.tuning_env(cfg)}
+
+
 def _read_timing(path: Path | None) -> dict[str, Any]:
     if path is None or not path.exists():
         return {}
@@ -258,6 +267,7 @@ def predict(
             "dry_run": dry_run,
             "run_env": inv.env,
         },
+        environ=manifest_environ(cfg),
     )
     mpath = write_manifest(manifest, cfg.out_dir / "manifest.json")
     doc["manifest_path"] = str(mpath)
@@ -361,6 +371,7 @@ def _cfg(ns: argparse.Namespace, **over: Any) -> backends.RunConfig:
         "max_parallel_samples": ns.max_parallel_samples,
         "dump_steps": Path(ns.dump_steps) if ns.dump_steps else None,
         "accuracy_only": getattr(ns, "accuracy_only", False),
+        "skip_null_guidance": getattr(ns, "skip_null_guidance", False),
         "nim": ns.nim,
         "alignment_dir": Path(ns.alignment_dir) if ns.alignment_dir else None,
         "template_mmcif_dir": Path(ns.template_mmcif_dir)
@@ -406,6 +417,7 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--dump-steps", help="directory for per-step denoised coordinates (diagnostics)"
     )
+    _skip_null_guidance_arg(p)
     p.add_argument(
         "--nim", action="store_true", help="Boltz-2 NIM column (off by default)"
     )
@@ -423,6 +435,15 @@ def _common(p: argparse.ArgumentParser) -> None:
         "openfold-dir",
     ):
         p.add_argument(f"--{opt}")
+
+
+def _skip_null_guidance_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--skip-null-guidance", action="store_true",
+        help="tuned row (exact): contact guidance off for inputs without contacts or forced "
+        "templates; neuron: BOLTZ_NEURON_SKIP_NULL_GUIDANCE=1 (the port's), gpu: "
+        "BOLTZ_FIX_SKIP_NULL_GUIDANCE=1 (harness hook on stock Boltz)",
+    )  # fmt: skip
 
 
 def main(argv: Sequence[str] | None = None, executor: Executor = execute) -> int:
@@ -556,6 +577,7 @@ def _main(argv: Sequence[str] | None, executor: Executor) -> int:
             "--max-parallel-samples", type=int,
             help="Boltz --max_parallel_samples (with --cap-parallel-samples: samples per chunk)",
         )  # fmt: skip
+        _skip_null_guidance_arg(p_)
     pd.add_argument("--atom-graph-break", type=int, choices=(0, 1))
     pw.add_argument(
         "--cpu-layout", choices=("floor", "spread"), default="spread",
@@ -605,6 +627,7 @@ def _main(argv: Sequence[str] | None, executor: Executor) -> int:
                 max_parallel_samples=ns.max_parallel_samples,
                 cpu_layout=ns.cpu_layout,
                 accuracy_only=ns.accuracy_only,
+                skip_null_guidance=ns.skip_null_guidance,
             )
         except backends.ConfigError as exc:
             print(f"config error: {exc}", file=sys.stderr)
@@ -742,6 +765,7 @@ def _extra_command(ns: argparse.Namespace, executor: Executor) -> int:
         atom_graph_break=ns.atom_graph_break,
         cap_parallel_samples=ns.cap_parallel_samples,
         max_parallel_samples=ns.max_parallel_samples,
+        skip_null_guidance=ns.skip_null_guidance,
     )
     print(json.dumps({k: res[k] for k in ("status", "n_targets", "group_wall_s")}))
     return 0 if res["status"] in ("measured", "dry-run") else 1
