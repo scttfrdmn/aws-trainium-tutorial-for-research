@@ -57,6 +57,26 @@ def _load(path: Path) -> dict[str, Any]:
     return data
 
 
+def _cpu_layout(result_path: Path) -> str | None:
+    """Return "spread" when a warmbatch group's worker CPU sets were uneven, else None.
+
+    warmbatch records `cpu_layout` and `cpu_sets` in group.json one level above the per-target
+    results. When the vCPUs divide evenly between the workers, spread and floor give the same
+    sets, so only uneven spread groups are a different platform (#114).
+    """
+    g = result_path.parent.parent / "group.json"
+    if not g.exists():
+        return None
+    d = _load(g)
+    if d.get("cpu_layout") != "spread":
+        return None
+    sizes = set()
+    for cs in d.get("cpu_sets") or []:
+        lo, _, hi = str(cs).partition("-")
+        sizes.add(int(hi or lo) - int(lo) + 1)
+    return "spread" if len(sizes) > 1 else None
+
+
 def _manifest_path(result_path: Path, doc: dict[str, Any]) -> Path | None:
     """The run manifest: the recorded path, else beside the result, else one level up.
 
@@ -217,14 +237,23 @@ def build_rows(
             doc.get("variant") or "",
             doc.get("atom_graph_break"),
             doc.get("max_parallel_samples"),
+            _cpu_layout(res),
         )
         groups[key][doc["target_id"]].append((res, doc))
     directories = [(p, _load(p)) for p in sorted(results_root.rglob("directory.json"))]
 
     rows: list[dict[str, Any]] = []
-    for (inst, backend, lnc, workers, ds, variant, agb, mps), per_target in sorted(
-        groups.items(), key=str
-    ):
+    for (
+        inst,
+        backend,
+        lnc,
+        workers,
+        ds,
+        variant,
+        agb,
+        mps,
+        cpus,
+    ), per_target in sorted(groups.items(), key=str):
         platform = f"{inst} {backend}" + (
             f" LNC={lnc} x{workers}"
             if lnc
@@ -235,6 +264,8 @@ def build_rows(
             platform += f" split={agb}"
         if mps is not None:
             platform += f" chunks<={mps}"
+        if cpus is not None:
+            platform += f" cpus={cpus}"
         ran_tokens = [
             d["tokens"]
             for docs in per_target.values()

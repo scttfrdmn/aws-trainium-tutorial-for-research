@@ -56,13 +56,15 @@ def assign(tokens: dict[str, int], workers: int) -> list[list[str]]:
 
 
 def cpu_sets(
-    workers: int, vcpus: int, reserve: int = 0, layout: str = "floor"
+    workers: int, vcpus: int, reserve: int = 0, layout: str = "spread"
 ) -> list[str]:
     """Disjoint contiguous CPU sets, one per worker, after `reserve` CPUs for the OS.
 
-    layout "floor" gives every worker (vcpus - reserve) // workers CPUs and leaves the remainder
-    idle (8 workers on 12 vCPUs: 1 each, 4 idle; #114). "spread" hands the remainder out, one
-    extra CPU to each of the first workers, so every CPU is used.
+    layout "spread" (the default) hands the remainder out, one extra CPU to each of the first
+    workers, so every CPU is used. "floor" gives every worker (vcpus - reserve) // workers CPUs
+    and leaves the remainder idle (8 workers on 12 vCPUs: 1 each, 4 idle). Spread measured 9 %
+    faster at LNC=1 x8, ds=1 (2.14 vs 2.35 s/structure, 15 targets, window 9; #114); when the
+    CPUs divide evenly the two are identical.
     """
     n = vcpus - reserve
     if layout == "floor":
@@ -117,7 +119,7 @@ def run_warmbatch(
     gpu_share: bool = False,
     cap_parallel_samples: bool = False,
     max_parallel_samples: int | None = None,
-    cpu_layout: str = "floor",
+    cpu_layout: str = "spread",
     accuracy_only: bool = False,
 ) -> dict[str, Any]:
     """Run the in-process warm batch and write one result.json per target plus group.json.
