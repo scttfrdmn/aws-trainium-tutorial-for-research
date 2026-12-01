@@ -25,12 +25,15 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import contextlib
 import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -51,15 +54,82 @@ ACCEL = {"neuron": "neuron", "gpu": "gpu", "openfold-trt": "gpu", "cpu": "cpu"}
 Executor = Callable[[list[str], dict[str, str]], tuple[int, str, float]]
 
 
+# Process groups of the children execute() is running. Each child leads its own session, so a
+# signal to the harness (e.g. from timeout(1), which signals only its direct child) can be
+# forwarded to the whole tree: without this, a killed harness left harness.entry and its
+# workers running and holding NeuronCores (#112).
+_LIVE: set[int] = set()
+_LIVE_LOCK = threading.Lock()
+KILL_GRACE_S = 10.0
+
+
+def _signal_groups(sig: int, pgids: Sequence[int] | None = None) -> None:
+    if pgids is None:
+        with _LIVE_LOCK:
+            pgids = list(_LIVE)
+    for pg in pgids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pg, sig)
+
+
+def _group_alive(pg: int) -> bool:
+    try:
+        os.killpg(pg, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def kill_children(grace_s: float = KILL_GRACE_S) -> None:
+    """SIGTERM every running child's process group, then SIGKILL what is left after grace_s."""
+    with _LIVE_LOCK:
+        pgids = list(_LIVE)
+    _signal_groups(signal.SIGTERM, pgids)
+    end = time.monotonic() + grace_s
+    while time.monotonic() < end and any(_group_alive(pg) for pg in pgids):
+        time.sleep(0.1)
+    _signal_groups(signal.SIGKILL, pgids)
+
+
 def execute(argv: list[str], env: dict[str, str]) -> tuple[int, str, float]:
-    """Run argv with env overrides; return (returncode, combined tail of output, wall seconds)."""
+    """Run argv with env overrides; return (returncode, combined tail of output, wall seconds).
+
+    The child runs in a new session (its own process group). The group is killed if the wait is
+    interrupted, and swept after the child exits so no grandchild outlives it.
+    """
     full = {**os.environ, **env}
     here = str(Path(__file__).resolve().parents[1])
     full["PYTHONPATH"] = here + os.pathsep + full.get("PYTHONPATH", "")
     t0 = time.perf_counter()
-    proc = subprocess.run(argv, env=full, capture_output=True, text=True)
+    proc = subprocess.Popen(
+        argv,
+        env=full,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    with _LIVE_LOCK:
+        _LIVE.add(proc.pid)
+    try:
+        stdout, stderr = proc.communicate()
+    except BaseException:
+        _signal_groups(signal.SIGKILL, [proc.pid])
+        proc.wait()
+        raise
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(proc.pid)
+        _signal_groups(
+            signal.SIGKILL, [proc.pid]
+        )  # stragglers left in the child's group
     wall = time.perf_counter() - t0
-    return proc.returncode, (proc.stdout + proc.stderr)[-20000:], wall
+    return proc.returncode, (stdout + stderr)[-20000:], wall
+
+
+def _on_signal(signum: int, _frame: Any) -> None:
+    kill_children()
+    raise SystemExit(128 + signum)
 
 
 def targets_digest(path: Path | None) -> str | None:
@@ -356,7 +426,22 @@ def _common(p: argparse.ArgumentParser) -> None:
 
 
 def main(argv: Sequence[str] | None = None, executor: Executor = execute) -> int:
-    """CLI entry point; returns a process exit code."""
+    """CLI entry point; returns a process exit code.
+
+    In the main thread, SIGTERM and SIGHUP kill every running child's process group before the
+    harness exits (128 + signal), so `timeout N python -m harness.run ...` leaves nothing behind.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return _main(argv, executor)
+    old = {s: signal.signal(s, _on_signal) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        return _main(argv, executor)
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def _main(argv: Sequence[str] | None, executor: Executor) -> int:
     ap = argparse.ArgumentParser(
         prog="harness.run", description=__doc__.split("\n\n")[0]
     )
