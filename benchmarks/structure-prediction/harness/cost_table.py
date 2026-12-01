@@ -41,6 +41,12 @@ Definitions (fixed with the schema; later phases append rows, never redefine col
   for the whole block, so its per-structure figure assumes full use; `comparison()` reports
   the utilisation above which a Capacity Block row stays cheaper than the reference
   (the cheapest obtainable GPU platform at the same ds, or --reference).
+* 1.4, tuned rows (#138): a run with opt-in tuning flags set (`TUNING_FLAGS`: the port fork's
+  features, or the harness's GPU null-guidance skip) is its own platform, labelled
+  `tuned[...]`, with its own mean row and its own accuracy gate; it never merges with the
+  as-published rows. The flags come from the run manifest's recorded environment (plus the
+  result's run env); `port_rev` is the boltz-neuron commit of neuron rows. A label only names
+  the port commit when one platform ran on more than one. Untuned labels are unchanged.
 """
 
 from __future__ import annotations
@@ -51,7 +57,7 @@ import json
 import statistics
 import sys
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -59,10 +65,120 @@ from harness.schema import COST_COLUMNS, COST_SCHEMA
 
 PHASE = "A"
 
+# Opt-in tuning flags (#138): exact names, or prefixes (ending in "_"). The port's own settings
+# that the harness keys or sets (BOLTZ_NEURON_ATOM_GRAPH_BREAK, BOLTZ_FIX_MAX_PARALLEL_SAMPLES,
+# NEURON_RT_*, NEURON_CC_*, cache directories, profiling switches) are not tuning.
+TUNING_FLAGS = (
+    "BOLTZ_NEURON_CAST_ONCE",
+    "BOLTZ_NEURON_SKIP_NULL_GUIDANCE",
+    "BOLTZ_NEURON_FUSED_STEP",
+    "BOLTZ_NEURON_TRIMUL_LAYOUT",
+    "BOLTZ_NEURON_K24_",
+    "BOLTZ_FIX_SKIP_NULL_GUIDANCE",  # the harness's GPU hook (harness.null_guidance)
+)
+OFF_VALUES = ("", "0", "false", "no", "off")
+PORT_REPO = "boltz-neuron"  # the --repo NAME whose commit is a neuron row's port_rev
+
 
 def _load(path: Path) -> dict[str, Any]:
     data: dict[str, Any] = json.loads(path.read_text())
     return data
+
+
+def is_tuning_flag(name: str) -> bool:
+    """True for a name in TUNING_FLAGS, or under one of its prefixes."""
+    return any(
+        name == f or (f.endswith("_") and name.startswith(f)) for f in TUNING_FLAGS
+    )
+
+
+def tuning_of(env: Mapping[str, Any], backend: str | None = None) -> str:
+    """The tuning flags set in `env`, canonical: sorted "FLAG=value", space-separated.
+
+    Off values (unset, "", 0, false, no, off) do not count, so "" is an untuned run. The
+    BOLTZ_NEURON_* flags are read by the port only, so they never tune a row of another backend.
+    """
+    out = []
+    for k, v in env.items():
+        val = str(v).strip()
+        if not is_tuning_flag(k) or val.lower() in OFF_VALUES:
+            continue
+        if backend not in (None, "neuron") and k.startswith("BOLTZ_NEURON_"):
+            continue
+        out.append(f"{k}={val}")
+    return " ".join(sorted(out))
+
+
+def tuning_label(tuning: str) -> str:
+    """Platform label suffix, e.g. " tuned[FUSED_STEP=fp32,SKIP_NULL_GUIDANCE]" ("" if untuned).
+
+    The BOLTZ_NEURON_ / BOLTZ_FIX_ prefix is dropped and a value of 1 is implied.
+    """
+    names: list[str] = []
+    for item in tuning.split():
+        k, _, v = item.partition("=")
+        short = k.removeprefix("BOLTZ_NEURON_").removeprefix("BOLTZ_FIX_")
+        name = short if v == "1" else f"{short}={v}"
+        if name not in names:
+            names.append(name)
+    return f" tuned[{','.join(names)}]" if names else ""
+
+
+def _gate_tuning(g: Mapping[str, Any]) -> str:
+    """The tuning a gate result covers: `tuning` (top level, or in `acc`), canonical.
+
+    A list of "FLAG=value" (a bare FLAG means FLAG=1), a mapping, or a string separated by
+    spaces, commas or semicolons. Absent = untuned. Unlike `tuning_of`, names are not filtered,
+    so a gate naming something else never matches a row.
+    """
+    spec = g.get("tuning", (g.get("acc") or {}).get("tuning"))
+    if not spec:
+        return ""
+    if isinstance(spec, Mapping):
+        items = [f"{k}={v}" for k, v in spec.items()]
+    else:
+        text = spec if isinstance(spec, str) else " ".join(map(str, spec))
+        items = text.replace(",", " ").replace(";", " ").split()
+    out = []
+    for item in items:
+        k, eq, v = item.partition("=")
+        v = v.strip() if eq else "1"
+        if v.lower() not in OFF_VALUES:
+            out.append(f"{k.strip()}={v}")
+    return " ".join(sorted(out))
+
+
+def _manifest(result_path: Path, doc: dict[str, Any]) -> dict[str, Any]:
+    """The run manifest (empty when there is none or it cannot be read)."""
+    m = _manifest_path(result_path, doc)
+    if m is None:
+        return {}
+    try:
+        return _load(m)
+    except (OSError, ValueError):
+        return {}
+
+
+def _run_env(result_path: Path, doc: dict[str, Any]) -> dict[str, Any]:
+    """The environment the model process saw, as far as the run recorded it.
+
+    The manifest's `env` (the harness's environment, which the children inherit, and the tuning
+    flags the harness set), its `extra.run_env` (predict's overrides), then the result's `env`
+    (the child's own overrides) on top.
+    """
+    m = _manifest(result_path, doc)
+    env: dict[str, Any] = dict(m.get("env") or {})
+    env.update((m.get("extra") or {}).get("run_env") or {})
+    env.update(doc.get("env") or {})
+    return env
+
+
+def _port_rev(result_path: Path, doc: dict[str, Any]) -> str | None:
+    """Short boltz-neuron commit of a neuron run (None for other backends or if unrecorded)."""
+    if doc.get("backend") != "neuron":
+        return None
+    sha = (_manifest(result_path, doc).get("git_commits") or {}).get(PORT_REPO)
+    return str(sha)[:7] if sha else None
 
 
 def _cpu_layout(result_path: Path) -> str | None:
@@ -202,6 +318,7 @@ def _gate_for(
     workers: int = 1,
     agb: int | None = None,
     mps: int | None = None,
+    tuning: str = "",
 ) -> dict[str, Any] | None:
     """The calibrated gate result whose accuracy-run filter is this platform (primary rows).
 
@@ -209,11 +326,14 @@ def _gate_for(
     every neuron worker count (one per LNC) but only single-process gpu rows, so shared-GPU rows
     are never labelled with a verdict measured on other runs. Non-default port settings must
     match exactly: a gate result names them as `atom_graph_break` / `max_parallel_samples`
-    (absent = the port default), so a verdict never crosses configurations.
+    (absent = the port default), so a verdict never crosses configurations. So must the tuning
+    flags: a gate result names them as `tuning` (absent = untuned; see `_gate_tuning`).
     """
     for g in gates:
         acc = g.get("acc") or {}
         if g.get("atom_graph_break") != agb or g.get("max_parallel_samples") != mps:
+            continue
+        if _gate_tuning(g) != tuning:
             continue
         gw = g.get("workers")
         if gw is not None and int(gw) != workers:
@@ -292,34 +412,22 @@ def build_rows(
             doc.get("atom_graph_break"),
             doc.get("max_parallel_samples"),
             _cpu_layout(res),
+            _port_rev(res, doc),
+            tuning_of(_run_env(res, doc), doc["backend"]),
         )
         groups[key][doc["target_id"]].append((res, doc))
     directories = [(p, _load(p)) for p in sorted(results_root.rglob("directory.json"))]
+    labels = {key: _platform_label(*key) for key in groups}
+    revs: dict[str, set[str | None]] = defaultdict(set)
+    for key, label in labels.items():
+        revs[label].add(key[9])
 
     rows: list[dict[str, Any]] = []
-    for (
-        inst,
-        backend,
-        lnc,
-        workers,
-        ds,
-        variant,
-        agb,
-        mps,
-        cpus,
-    ), per_target in sorted(groups.items(), key=str):
-        platform = f"{inst} {backend}" + (
-            f" LNC={lnc} x{workers}"
-            if lnc
-            else (f" x{workers} (shared GPU)" if workers > 1 else "")
-        )
-        # non-default port settings are part of the platform label (charter: baseline-model row)
-        if agb is not None:
-            platform += f" split={agb}"
-        if mps is not None:
-            platform += f" chunks<={mps}"
-        if cpus is not None:
-            platform += f" cpus={cpus}"
+    for key, per_target in sorted(groups.items(), key=str):
+        inst, backend, lnc, workers, ds, variant, agb, mps, _, port_rev, tuning = key
+        platform = labels[key]
+        if len(revs[platform]) > 1:  # one platform on several port commits: name each
+            platform += f" port={port_rev or 'unrecorded'}"
         ran_tokens = [
             d["tokens"]
             for docs in per_target.values()
@@ -330,7 +438,9 @@ def build_rows(
         on_gpu_host = backend in ("gpu", "openfold-trt")
         msa = msa_gpu if on_gpu_host else msa_cpu
         gate = (
-            None if variant else _gate_for(gates, backend, lnc, ds, workers, agb, mps)
+            None
+            if variant
+            else _gate_for(gates, backend, lnc, ds, workers, agb, mps, tuning)
         )
         plat_rows = []
         for tid, all_docs in sorted(per_target.items()):
@@ -357,6 +467,8 @@ def build_rows(
                 max_msa_seqs=docs[0][1].get("max_msa_seqs"),
                 timing_only=bool(t.get("timing_only")),
                 accuracy_gate=_gate_note(gate, tid),
+                port_rev=port_rev,
+                tuning=tuning or None,
             )
             label = f"secondary ({variant}); " if variant else ""
             label += "no ground truth, timing only; " if t.get("timing_only") else ""
@@ -424,10 +536,40 @@ def build_rows(
                     prices,
                     agb,
                     mps,
+                    tuning,
                 )
             )
             rows.append(mean)
     return rows
+
+
+def _platform_label(
+    inst: str | None,
+    backend: str,
+    lnc: int | None,
+    workers: int,
+    ds: int,
+    variant: str,
+    agb: int | None,
+    mps: int | None,
+    cpus: str | None,
+    port_rev: str | None,
+    tuning: str,
+) -> str:
+    """The platform label of a row group (without the port commit; see build_rows)."""
+    platform = f"{inst} {backend}" + (
+        f" LNC={lnc} x{workers}"
+        if lnc
+        else (f" x{workers} (shared GPU)" if workers > 1 else "")
+    )
+    # non-default port settings are part of the platform label (charter: baseline-model row)
+    if agb is not None:
+        platform += f" split={agb}"
+    if mps is not None:
+        platform += f" chunks<={mps}"
+    if cpus is not None:
+        platform += f" cpus={cpus}"
+    return platform + tuning_label(tuning)
 
 
 def _div(a: float | None, b: float) -> float | None:
@@ -456,13 +598,15 @@ def _batch_columns(
     prices: dict[str, Any] | None = None,
     agb: int | None = None,
     mps: int | None = None,
+    tuning: str = "",
 ) -> dict[str, Any]:
     """End-to-end batch: billed host time amortised over the directory run's targets.
 
     Accelerator host: its billed stages (boot, cache restore, database preload, MSA when the MSA
     runs on it) plus the directory run's group wall (mean over seeds 0 and 1). trn2 also pays the
     separate MSA host's billed stages at that host's prices. Start-up is never billed per
-    structure: it only enters here, divided by the number of targets in the directory.
+    structure: it only enters here, divided by the number of targets in the directory. A
+    directory run counts only for the platform with its tuning flags.
     """
     from harness.stages import billed_seconds
 
@@ -483,6 +627,8 @@ def _batch_columns(
             agb,
             mps,
         ) or d.get("status") != "measured":
+            continue
+        if tuning_of(_run_env(p, d), backend) != tuning:
             continue
         dinst, od, spot = _prices(p, d, prices)
         if dinst == inst:
@@ -555,6 +701,8 @@ def _mean_row(
                 "workers",
                 "diffusion_samples",
                 "msa_host",
+                "port_rev",
+                "tuning",
             )
         }
     )
@@ -614,9 +762,11 @@ def comparison(
     """Each platform against a reference at the same ds, on the targets both ran.
 
     The reference is `reference` (a platform label) or, per ds, the GPU platform with the
-    lowest mean obtainable $/structure. `breakeven_utilisation` (Capacity Block rows against an
-    on-demand reference) is the fraction of the paid block that must do work for the row to
-    stay cheaper: the obtainable ratio itself; >= 1 means never.
+    lowest mean obtainable $/structure, among the untuned (stock Boltz) GPU platforms when there
+    are any: tuned rows, the GPU's included, are compared against stock, and the default
+    reference does not move when tuned rows are added. `breakeven_utilisation` (Capacity Block
+    rows against an on-demand reference) is the fraction of the paid block that must do work
+    for the row to stay cheaper: the obtainable ratio itself; >= 1 means never.
     """
     per: dict[tuple[str, Any], dict[str, dict[str, Any]]] = defaultdict(dict)
     means: dict[tuple[str, Any], dict[str, Any]] = {}
@@ -640,8 +790,9 @@ def comparison(
                 if means.get(k, {}).get("backend") in ("gpu", "openfold-trt")
                 and means[k].get("dl_usd_per_structure_obtainable") is not None
             ]
+            stock = [k for k in gpus if not means[k].get("tuning")]
             ref = min(
-                gpus,
+                stock or gpus,
                 key=lambda k: means[k]["dl_usd_per_structure_obtainable"],
                 default=None,
             )
