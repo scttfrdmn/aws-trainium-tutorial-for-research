@@ -46,10 +46,11 @@ def run_directory(
     atom_graph_break: int | None = None,
     cap_parallel_samples: bool = False,
     max_parallel_samples: int | None = None,
+    skip_null_guidance: bool = False,
 ) -> dict[str, Any]:
     """Shard the inputs, run one process per worker concurrently, write directory.json."""
     from harness.manifest import write_manifest
-    from harness.run import ACCEL
+    from harness.run import ACCEL, manifest_environ
 
     if backend not in ("neuron", "gpu"):
         raise backends.ConfigError("directory runs are for the neuron and gpu backends")
@@ -80,6 +81,7 @@ def run_directory(
             atom_graph_break=atom_graph_break,
             max_parallel_samples_cap=cap_parallel_samples,
             max_parallel_samples=max_parallel_samples,
+            skip_null_guidance=skip_null_guidance,
         )
         invs.append(backends.build(cfg))
     manifest = manifest_fn(
@@ -87,6 +89,7 @@ def run_directory(
         lnc=lnc,
         repo_paths=repo_paths or {},
         extra={"directory_run": True, "dry_run": dry_run},
+        environ=manifest_environ(cfg),
     )
     mpath = write_manifest(manifest, out_dir / "manifest.json")
 
@@ -127,6 +130,7 @@ def run_directory(
         "atom_graph_break": atom_graph_break,
         "max_parallel_samples": max_parallel_samples,
         "cap_parallel_samples": cap_parallel_samples,
+        "skip_null_guidance": skip_null_guidance,
         "n_targets": len(files),
         "targets": [f.stem for f in files],
         "status": "dry-run" if dry_run else ("measured" if ok else "failed"),

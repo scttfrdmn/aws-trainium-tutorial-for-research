@@ -121,6 +121,7 @@ def run_warmbatch(
     max_parallel_samples: int | None = None,
     cpu_layout: str = "spread",
     accuracy_only: bool = False,
+    skip_null_guidance: bool = False,
 ) -> dict[str, Any]:
     """Run the in-process warm batch and write one result.json per target plus group.json.
 
@@ -128,9 +129,12 @@ def run_warmbatch(
     MPS for real concurrency). It measures device throughput the way the neuron rows do (N
     workers per device; harness.cost_table divides model_s by workers), so the comparison with
     4-8 concurrent trn2 workers is like for like (#75).
+
+    skip_null_guidance: the exact null-guidance skip under the backend's flag (a tuned row,
+    #139); the manifest records it with the harness's environment.
     """
     from harness.manifest import write_manifest
-    from harness.run import ACCEL, OOM_PATTERNS
+    from harness.run import ACCEL, OOM_PATTERNS, manifest_environ
 
     if backend not in ("neuron", "gpu"):
         raise backends.ConfigError("warmbatch is for the neuron and gpu backends")
@@ -159,6 +163,8 @@ def run_warmbatch(
         group += f"-mps{max_parallel_samples}{'cap' if cap_parallel_samples else ''}"
     if atom_graph_break is not None:
         group += f"-agb{atom_graph_break}"
+    if skip_null_guidance:
+        group += "-nullg"
     group += f"-{uuid.uuid4().hex[:6]}"
     gdir = out_root / group
     vc = vcpus or os.cpu_count() or 1
@@ -191,6 +197,7 @@ def run_warmbatch(
             max_parallel_samples_cap=cap_parallel_samples,
             max_parallel_samples=max_parallel_samples,
             accuracy_only=accuracy_only,
+            skip_null_guidance=skip_null_guidance,
         )
         inv = backends.build(cfg)
         env = dict(inv.env)
@@ -214,6 +221,7 @@ def run_warmbatch(
             "dry_run": dry_run,
             "profile": profile,
         },
+        environ=manifest_environ(invs[0][0]),
     )
     mpath = write_manifest(manifest, gdir / "manifest.json")
 
@@ -324,6 +332,7 @@ def run_warmbatch(
         "cap_parallel_samples": cap_parallel_samples,
         "cpu_layout": cpu_layout if backend == "neuron" else None,
         "accuracy_only": accuracy_only,
+        "skip_null_guidance": skip_null_guidance,
         "mps": _mps_active() if backend == "gpu" else None,
         "cpu_sets": cpus,
         "shards": shards,
