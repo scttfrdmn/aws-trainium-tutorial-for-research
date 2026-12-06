@@ -78,7 +78,7 @@ def test_missing_backend_recommends_both_stacks(checker):
     with patch("subprocess.run", side_effect=_fake_run({"boto3"})):
         checker._check_neuron_dependencies()
     rec = " ".join(checker.recommendations)
-    assert "/opt/aws_neuronx_venv_torch_neuronx_2_14_0" in rec
+    assert "/opt/aws_neuronx_venv_torch_neuronx_*" in rec
     assert "make install-neuron" in rec
     assert "make install-neuron-xla" in rec
 

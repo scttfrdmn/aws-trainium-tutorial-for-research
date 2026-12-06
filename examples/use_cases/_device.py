@@ -102,7 +102,11 @@ def wrap_model(
     amp = contextlib.nullcontext
     if backend == "neuron":
         if compile:
-            fwd = torch.compile(model, backend=compile_backend or "neuron")
+            # TorchNeuron's torch.compile needs static shapes (dynamic=False; Neuron 2.34 known
+            # issues): each new input shape compiles its own graph, so keep shapes fixed.
+            fwd = torch.compile(
+                model, backend=compile_backend or "neuron", dynamic=False
+            )
         if autocast_bf16:
             device_type = amp_device or "neuron"
 

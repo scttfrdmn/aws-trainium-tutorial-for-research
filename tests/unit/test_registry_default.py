@@ -245,3 +245,27 @@ def test_backend_is_recorded_in_artifact(tmp_path: Path):
     assert data["backend"] == "neuron"
     del data["backend"]
     assert ValidationResult.from_dict(data).backend is None
+
+
+def test_cache_url_maps_to_the_backend_cache(capsys):
+    """--cache-url sets TorchNeuron's local NEFF cache on neuron and NEURON_COMPILE_CACHE_URL on xla."""
+    base = ["--launcher", "awscli", "--image-id", "ami-0x"]
+    assert roh.main([*base, "--cache-url", "/data/neff"]) == 0
+    out = capsys.readouterr().out
+    assert "TORCH_NEURONX_NEFF_CACHE_DIR=/data/neff" in out
+    assert "NEURON_COMPILE_CACHE_URL" not in out
+    assert (
+        roh.main([*base, "--cache-url", "s3://b/c"]) == 2
+    )  # TorchNeuron has no S3 cache
+    assert "applies to --backend xla only" in capsys.readouterr().err
+    xla = [
+        *base,
+        "--backend",
+        "xla",
+        "--instance",
+        "trn1.2xlarge",
+        "--cache-url",
+        "s3://b/c",
+    ]
+    assert roh.main(xla) == 0
+    assert "NEURON_COMPILE_CACHE_URL=s3://b/c" in capsys.readouterr().out

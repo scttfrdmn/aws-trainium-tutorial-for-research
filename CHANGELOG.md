@@ -10,6 +10,35 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Changed (Neuron SDK 2.34.0 refresh: code and config, #147)
+- **TorchNeuron venv names are globbed.** The 2.34 multi-framework DLAMI renamed
+  `/opt/aws_neuronx_venv_torch_neuronx_2_14_0` to `…_2_14_3_1`. `scripts/ephemeral_instance.py`
+  now globs `/opt/aws_neuronx_venv_torch_neuronx_*`, preferring 2.14, as the harness already did.
+  The constant `TORCHNEURON_VENV` is now `TORCHNEURON_VENV_GLOB`. The Makefile, the environment
+  checker and the probe docstrings are updated.
+- **`--cache-url` sets the right cache per backend.**
+  - On `--backend neuron` it sets `TORCH_NEURONX_NEFF_CACHE_DIR`, a local directory. An `s3://`
+    URL is rejected, because TorchNeuron ignores `NEURON_COMPILE_CACHE_URL` and has no S3 cache
+    (Neuron 2.34 env-var docs). That explains the earlier finding that the variable "had no
+    effect".
+  - On `--backend xla` it still sets `NEURON_COMPILE_CACHE_URL`.
+- **Fixed: the harness exit code follows the mean gate (#144).** A `gate="mean"` sweep is now
+  judged by its mean from that run's seed artifacts, using the same `render_status._mean_gate` as
+  VALIDATED.md. The 2026-12-01 antibody sweep, with two seeds below 0.40 and a mean of 0.430, now
+  exits 0. A mean below the gate still fails.
+- **NKI 0.8.0 imports.** Neuron 2.34 removed `neuronxcc.nki`, so the illustrative
+  `advanced/advanced_patterns_nki.py` uses `import nki` / `import nki.language as nl` and
+  `nki.simulate`. The trace-cache note now records that aws-neuron-sdk#1454 was closed as working
+  as designed.
+- **TorchNeuron `torch.compile` passes `dynamic=False`** (`examples/use_cases/_device.py`,
+  `biomedical_ner.py`). The Neuron 2.34 known issues say TorchNeuron's `torch.compile` requires
+  it. PyTorch's default can switch a graph to dynamic shapes after a second input shape. The
+  examples keep their shapes fixed, so each new shape still gets its own static graph.
+- **Install comments.** `requirements.txt` and `Makefile` now say Neuron 2.34, and that AWS no
+  longer supports PyTorch/XLA for training (since 2.30). The pins are unchanged:
+  `torch-neuronx==2.14.*`, `2.9.*`, `neuronx-cc==2.*`, `nki`. The PyTorch 2.9 DLAMI, which AWS
+  hasn't published since 2.32, is noted where the XLA launch paths use it.
+
 ### Validated (TorchNeuron default path: 6/6 on trn2.3xlarge, #121)
 - **All 6 single-device examples pass on TorchNeuron under the harness.** That's trn2.3xlarge,
   Neuron SDK 2.33.38, torch-neuronx 2.14.3, commit 722bc2d, on 2026-12-01, and every artifact
