@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import shlex
 import subprocess
 import sys
@@ -50,6 +51,7 @@ from validation.provenance import (  # noqa: E402
     ValidationResult,
     capture_environment,
     meets_thresholds,
+    utc_now_iso,
 )
 
 RESULTS_DIR = _REPO_ROOT / "validation" / "results"
@@ -181,6 +183,54 @@ def _seeds_for(
     return [None]
 
 
+def _apply_mean_gates(
+    outcomes: list[tuple[registry.Example, int | None, bool]],
+    *,
+    smoke: bool,
+    since: str,
+) -> list[tuple[registry.Example, int | None, bool]]:
+    """Judge each ``gate="mean"`` example of a full run by its mean, as VALIDATED.md does (#144).
+
+    ``outcomes`` is ``(example, seed, failed)`` per run. A mean-gated example's seeds can miss the
+    threshold one by one while the mean passes; then its runs count as passed, and vice versa. The
+    verdict comes from this run's seed artifacts (written at or after ``since``) through
+    ``render_status._mean_gate``. Without a full set of them (e.g. a child crashed before writing),
+    the per-run outcomes stand.
+    """
+    if smoke:
+        return outcomes
+    from validation import render_status
+
+    out = list(outcomes)
+    for ex in {e.key: e for e, _, _ in outcomes if e.gate == "mean"}.values():
+        seeds = {s for e, s, _ in outcomes if e is ex and s is not None}
+        rows = []
+        for path in sorted(RESULTS_DIR.glob("*.json")):
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            if (
+                registry.canonical_key(data) == ex.key
+                and data.get("seed") in seeds
+                and (data.get("timestamp") or "") >= since
+            ):
+                rows.append(data)
+        if not seeds or len({r["seed"] for r in rows}) < len(seeds):
+            continue
+        verdict, n = render_status._mean_gate(ex, rows)
+        if verdict == "insufficient":
+            continue
+        failed = verdict != "passed"
+        per_seed = sum(1 for e, _, f in outcomes if e is ex and f)
+        print(
+            f"  {ex.key}: mean gate {verdict} over {n} seeds"
+            + (f" ({per_seed} seed(s) below the per-run threshold)" if per_seed else "")
+        )
+        out = [(e, s, failed if e is ex else f) for e, s, f in out]
+    return out
+
+
 def run_in_instance(
     keys: list[str],
     *,
@@ -214,16 +264,20 @@ def run_in_instance(
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
     runs = [(ex, s) for ex in examples for s in _seeds_for(ex, seeds, smoke=smoke)]
+    since = utc_now_iso(clock)
 
     if isolate and len(runs) > 1:
-        failed = sum(
-            _run_isolated(ex, smoke=smoke, clock=clock, seed=s) for ex, s in runs
-        )
+        outcomes = [
+            (ex, s, _run_isolated(ex, smoke=smoke, clock=clock, seed=s))
+            for ex, s in runs
+        ]
+        outcomes = _apply_mean_gates(outcomes, smoke=smoke, since=since)
+        failed = sum(f for _, _, f in outcomes)
         unit = "example" if all(s is None for _, s in runs) else "run"
         print(f"\n{len(runs) - failed}/{len(runs)} passed (one process per {unit}).")
         return 1 if failed else 0
 
-    failed = 0
+    outcomes = []
     for ex, s in runs:
         mode = "smoke" if smoke else "full"
         seed_note = "" if s is None else f" seed={s}"
@@ -242,9 +296,10 @@ def run_in_instance(
         )
         if result.error:
             print(f"     {result.error.splitlines()[0]}")
-        if result.status == "failed":
-            failed += 1
+        outcomes.append((ex, s, result.status == "failed"))
 
+    outcomes = _apply_mean_gates(outcomes, smoke=smoke, since=since)
+    failed = sum(f for _, _, f in outcomes)
     print(f"\n{len(runs) - failed}/{len(runs)} passed.")
     return 1 if failed else 0
 
@@ -287,7 +342,9 @@ _VENV_GLOBS = {
 }
 
 # Neuron DLAMI SSM family per backend: the multi-framework DLAMI ships the TorchNeuron venv; the
-# PyTorch 2.9 DLAMI ships the XLA venv (the 2.33 multi-framework one has none; use --create-venv).
+# PyTorch 2.9 DLAMI ships the XLA venv (the 2.33/2.34 multi-framework one has none; use --create-venv).
+# AWS stopped publishing the PyTorch 2.9 DLAMI after Neuron 2.32; its SSM parameter is frozen at a
+# 2026-08 build that still carries the unchanged torch-neuronx 2.9.0.2.15 XLA stack.
 _DLAMI_FAMILIES = {"neuron": "multi-framework", "xla": "pytorch-2.9"}
 
 
@@ -375,13 +432,24 @@ def run_local(args: argparse.Namespace) -> int:
     # python3 -u keeps stdout unbuffered so epoch/progress prints appear live in the log/tmux pane
     # (without it, tee block-buffers and you see nothing until the run ends -- a real gotcha).
     # A persistent compile cache makes a fresh cloud instance reuse compiled graphs instead of
-    # recompiling from cold every launch. An s3:// URL is what survives reprovisioning (a local dir
-    # would be empty on each new box). Exported before the run so every example's compiles hit it.
-    cache_env = (
-        f"export NEURON_COMPILE_CACHE_URL={shlex.quote(args.cache_url)}; "
-        if args.cache_url
-        else ""
-    )
+    # recompiling from cold every launch. Exported before the run so every example's compiles hit it.
+    # XLA reads NEURON_COMPILE_CACHE_URL, where an s3:// URL survives reprovisioning (a local dir would
+    # be empty on each new box). TorchNeuron ignores that variable: its NEFF cache is the local
+    # directory TORCH_NEURONX_NEFF_CACHE_DIR (default /tmp/neff_cache; Neuron 2.34 env-var docs).
+    cache_env = ""
+    if args.cache_url and args.backend == "neuron":
+        if args.cache_url.startswith("s3://"):
+            print(
+                "ERROR: --cache-url s3://... applies to --backend xla only. TorchNeuron's NEFF cache "
+                "(TORCH_NEURONX_NEFF_CACHE_DIR) is a local directory; pass a path.",
+                file=sys.stderr,
+            )
+            return 2
+        cache_env = (
+            f"export TORCH_NEURONX_NEFF_CACHE_DIR={shlex.quote(args.cache_url)}; "
+        )
+    elif args.cache_url:
+        cache_env = f"export NEURON_COMPILE_CACHE_URL={shlex.quote(args.cache_url)}; "
     # After the run, optionally hand artifacts + log back via S3 so a self-terminating instance
     # doesn't take them to the grave (no inbound SSH once it's gone). Uses `;` (not `&&`) so it runs
     # even if the harness exits non-zero -- a failed run's log is exactly what you need. Requires an
@@ -553,9 +621,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--cache-url",
         default=None,
         metavar="URL",
-        help="NEURON_COMPILE_CACHE_URL for the run (e.g. s3://bucket/neuron-cache). On a fresh "
-        "cloud instance a local cache is always cold; an s3:// URL persists compiled graphs across "
-        "reprovisions so you don't recompile every launch. See best-practices §1b.",
+        help="Compile cache for the run. --backend xla: NEURON_COMPILE_CACHE_URL (e.g. "
+        "s3://bucket/neuron-cache; on a fresh cloud instance a local cache is always cold, an s3:// "
+        "URL persists compiled graphs across reprovisions; see best-practices §1b). --backend "
+        "neuron: a local directory for TORCH_NEURONX_NEFF_CACHE_DIR (TorchNeuron ignores "
+        "NEURON_COMPILE_CACHE_URL and has no S3 cache).",
     )
     p.add_argument(
         "--iam-instance-profile",
@@ -590,7 +660,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--create-venv",
         action="store_true",
         help="With --venv: create it if missing and install --venv-packages (for DLAMIs without the "
-        "backend's venv, e.g. --backend xla on the 2.33 multi-framework DLAMI).",
+        "backend's venv, e.g. --backend xla on the 2.33/2.34 multi-framework DLAMI).",
     )
     p.add_argument(
         "--venv-packages",

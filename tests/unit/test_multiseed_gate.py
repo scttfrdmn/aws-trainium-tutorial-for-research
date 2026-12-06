@@ -229,3 +229,60 @@ def test_smoke_ignores_default_seeds(monkeypatch):
     monkeypatch.setattr(ValidationResult, "write", lambda self, d: Path(d) / "x.json")
     assert roh.run_in_instance([_AB], smoke=True, clock=None) == 0
     assert seen == [None]
+
+
+def _fake_seed_children(values: dict[int, float]):
+    """subprocess.run stand-in: each child writes its seed's artifact and exits like the harness."""
+    ex = registry.get(_AB)
+    mk, minimum = next(iter(ex.thresholds.items()))
+
+    def run(cmd, cwd=None, check=False):
+        seed = int(cmd[cmd.index("--seeds") + 1])
+        v = values[seed]
+        ValidationResult(
+            example=ex.module,
+            variant=ex.key,
+            status="passed" if v >= minimum else "failed",
+            instance_type="trn2.3xlarge",
+            seed=seed,
+            metrics={mk: v},
+            timestamp=cmd[cmd.index("--clock") + 1],
+        ).write(roh.RESULTS_DIR)
+        return _Done(0 if v >= minimum else 1)
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("values", "rc"),
+    [
+        # 2026-12-01 trn2.3xlarge run: seeds 1 and 4 miss 0.40, the mean 0.430 passes (#144).
+        ({1: 0.2969, 2: 0.4791, 3: 0.4873, 4: 0.3750, 5: 0.5128}, 0),
+        # Most seeds pass on their own but the mean (0.312) doesn't: still a failure.
+        ({1: 0.41, 2: 0.42, 3: 0.10, 4: 0.43, 5: 0.20}, 1),
+    ],
+)
+def test_exit_code_follows_mean_gate(monkeypatch, capsys, values, rc):
+    """The harness exit code judges a mean-gated sweep by its mean, like VALIDATED.md."""
+    monkeypatch.setattr(subprocess, "run", _fake_seed_children(values))
+    clock = "2026-12-01T06:40:00Z"
+    assert roh.run_in_instance([_AB], smoke=False, clock=clock) == rc
+    out = capsys.readouterr().out
+    assert f"{_AB}: mean gate {'passed' if rc == 0 else 'failed'} over 5 seeds" in out
+
+
+def test_exit_code_ignores_stale_artifacts(monkeypatch):
+    """Artifacts from an earlier run don't stand in for this run's missing seeds."""
+    ex = registry.get(_AB)
+    for seed in (1, 2, 3, 4, 5):  # a passing sweep from yesterday
+        ValidationResult(
+            example=ex.module,
+            variant=ex.key,
+            status="passed",
+            seed=seed,
+            metrics={"spearman": 0.6},
+            timestamp="2026-11-30T00:00:00Z",
+        ).write(roh.RESULTS_DIR)
+    # Today every child crashes before writing anything: per-run failures stand.
+    monkeypatch.setattr(subprocess, "run", lambda cmd, cwd=None, check=False: _Done(1))
+    assert roh.run_in_instance([_AB], smoke=False, clock="2026-12-01T06:40:00Z") == 1

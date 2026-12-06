@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../scripts"))
 import ephemeral_instance
 from ephemeral_instance import (
     DLAMI_SSM_PARAMETERS,
-    TORCHNEURON_VENV,
+    TORCHNEURON_VENV_GLOB,
     EphemeralMLInstance,
     capacity_block_guidance,
     default_neuron_stack,
@@ -352,8 +352,9 @@ def test_launch_instance_user_data_generation(aws):
 @pytest.mark.unit
 def test_user_data_activates_torchneuron_venv_on_trn2():
     user_data = EphemeralMLInstance("trn2.3xlarge").build_user_data("exp")
-    assert f"NEURON_VENV={TORCHNEURON_VENV}" in user_data
-    assert TORCHNEURON_VENV == "/opt/aws_neuronx_venv_torch_neuronx_2_14_0"
+    # The venv name is SDK-versioned (2_14_0 on 2.33, 2_14_3_1 on 2.34), so it is globbed.
+    assert f"for v in {TORCHNEURON_VENV_GLOB}; do" in user_data
+    assert "/opt/aws_neuronx_venv_torch_neuronx_2_14*" in TORCHNEURON_VENV_GLOB
     assert '. "$NEURON_VENV/bin/activate"' in user_data
     assert "aws_neuronx_venv_pytorch_2_9" not in user_data
 
@@ -367,7 +368,7 @@ def test_user_data_activates_xla_venv_on_trn1_inf2(instance_type):
         in user_data
     )
     assert '. "$NEURON_VENV/bin/activate"' in user_data
-    assert TORCHNEURON_VENV not in user_data
+    assert "torch_neuronx" not in user_data
 
 
 @pytest.mark.unit

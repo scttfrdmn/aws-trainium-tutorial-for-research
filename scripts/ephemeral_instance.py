@@ -63,13 +63,19 @@ XLA_ONLY_FAMILIES = ("trn1", "inf2")
 NEURON_STACKS = ("auto", "torchneuron", "xla")
 
 # Neuron DLAMI image ids, published per region in SSM. The multi-framework DLAMI carries the
-# TorchNeuron venv but NO PyTorch 2.9/XLA venv, so XLA launches use the PyTorch 2.9 DLAMI.
+# TorchNeuron venv but NO PyTorch 2.9/XLA venv, so XLA launches use the PyTorch 2.9 DLAMI. AWS
+# stopped publishing that one after Neuron 2.32 (its parameter is frozen at a 2026-08 build); it still
+# carries the unchanged torch-neuronx 2.9.0.2.15 XLA stack.
 DLAMI_SSM_PARAMETERS = {
     "torchneuron": "/aws/service/neuron/dlami/multi-framework/ubuntu-24.04/latest/image_id",
     "xla": "/aws/service/neuron/dlami/pytorch-2.9/ubuntu-24.04/latest/image_id",
 }
-TORCHNEURON_VENV = "/opt/aws_neuronx_venv_torch_neuronx_2_14_0"
-XLA_VENV_GLOB = "/opt/aws_neuronx_venv_pytorch_2_9*"
+# Venv names are SDK-versioned (2.33: ..._torch_neuronx_2_14_0; 2.34: ..._torch_neuronx_2_14_3_1), so
+# glob them, preferring the 2.14 line.
+TORCHNEURON_VENV_GLOB = (
+    "/opt/aws_neuronx_venv_torch_neuronx_2_14* /opt/aws_neuronx_venv_torch_neuronx_*"
+)
+XLA_VENV_GLOB = "/opt/aws_neuronx_venv_pytorch_2_9 /opt/aws_neuronx_venv_pytorch_2_9*"
 
 # Approximate hourly prices, ONLY where the repo documents a figure; anything else is unknown
 # (None), never guessed. Sources: README.md, docs/main_tutorial_doc.md (instance comparison
@@ -271,19 +277,20 @@ class EphemeralMLInstance:
         """
         name = shlex.quote(experiment_name)
         if self.neuron_stack == "torchneuron":
-            venv_setup = (
-                "# TorchNeuron venv bundled with the multi-framework Neuron DLAMI\n"
-                f"NEURON_VENV={TORCHNEURON_VENV}\n"
-            )
+            comment = "# TorchNeuron venv bundled with the multi-framework Neuron DLAMI"
+            venv_glob = TORCHNEURON_VENV_GLOB
         else:
-            venv_setup = (
-                "# PyTorch 2.9 / XLA venv bundled with the PyTorch 2.9 Neuron DLAMI (name is\n"
-                "# SDK-versioned, so glob it)\n"
-                'NEURON_VENV=""\n'
-                f"for v in {XLA_VENV_GLOB.rstrip('*')} {XLA_VENV_GLOB}; do\n"
-                '    if [ -f "$v/bin/activate" ]; then NEURON_VENV="$v"; break; fi\n'
-                "done\n"
+            comment = (
+                "# PyTorch 2.9 / XLA venv bundled with the PyTorch 2.9 Neuron DLAMI"
             )
+            venv_glob = XLA_VENV_GLOB
+        venv_setup = (
+            f"{comment} (name is SDK-versioned, so glob it)\n"
+            'NEURON_VENV=""\n'
+            f"for v in {venv_glob}; do\n"
+            '    if [ -f "$v/bin/activate" ]; then NEURON_VENV="$v"; break; fi\n'
+            "done\n"
+        )
 
         return f"""#!/bin/bash
 # Auto-termination timer: shut down (= terminate) after {self.max_hours} hours
@@ -474,7 +481,7 @@ nohup python3 /home/ubuntu/track_cost.py > /home/ubuntu/cost_log.txt 2>&1 &
         """Resolve the Neuron DLAMI for this instance type from SSM (or the image_id override).
 
         - trn2 / trn3 (TorchNeuron): the multi-framework DLAMI, which carries
-          ``/opt/aws_neuronx_venv_torch_neuronx_2_14_0`` (but no PyTorch 2.9/XLA venv).
+          ``/opt/aws_neuronx_venv_torch_neuronx_*`` (``_2_14_3_1`` on 2.34; no PyTorch 2.9/XLA venv).
         - trn1 / inf2, or ``neuron_stack="xla"``: the PyTorch 2.9 DLAMI.
 
         Returns:

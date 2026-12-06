@@ -1060,7 +1060,7 @@ class AWSEnvironmentChecker:
                 self.recommendations.append(
                     "No Neuron PyTorch backend here (expected off-instance). On a Neuron DLAMI, "
                     "activate the bundled venv: TorchNeuron (default; Trn2/Trn3) "
-                    "/opt/aws_neuronx_venv_torch_neuronx_2_14_0, or PyTorch/XLA (Trn1/Inf2) "
+                    "/opt/aws_neuronx_venv_torch_neuronx_* (2_14_3_1 on Neuron 2.34), or PyTorch/XLA (Trn1/Inf2) "
                     "/opt/aws_neuronx_venv_pytorch_2_9*. Elsewhere: make install-neuron "
                     "(TorchNeuron) or make install-neuron-xla"
                 )
@@ -1239,7 +1239,7 @@ class AWSEnvironmentChecker:
             "         python scripts/ephemeral_instance.py --name my-experiment "
             "--instance-type trn1.2xlarge",
             "  2. Use the DLAMI's bundled venv (ephemeral_instance.py activates it):",
-            "       TorchNeuron: /opt/aws_neuronx_venv_torch_neuronx_2_14_0;"
+            "       TorchNeuron: /opt/aws_neuronx_venv_torch_neuronx_* (2_14_3_1 on 2.34);"
             " XLA: /opt/aws_neuronx_venv_pytorch_2_9*",
         ]
 

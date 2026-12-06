@@ -10,7 +10,7 @@ nothing about what the answers "should" be.
 
 Run it INSIDE a TorchNeuron venv on a Trn2/Trn3 box (budget: under ~10 minutes)::
 
-    . /opt/aws_neuronx_venv_torch_neuronx_2_14_0/bin/activate
+    . /opt/aws_neuronx_venv_torch_neuronx_2_14_3_1/bin/activate   # 2.34 (2_14_0 on 2.33)
     python -m validation.torchneuron_facts
 
 Design:

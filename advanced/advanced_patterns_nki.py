@@ -5,15 +5,18 @@
     The kernels in this module are teaching sketches that convey NKI concepts and the NeuronCore
     memory hierarchy. They use a simplified, pseudo-API (e.g. chained ``nl.softmax`` /
     ``.transpose()``) and are NOT guaranteed to compile or run as written. The real
-    ``neuronxcc.nki.language`` API operates on tiles with explicit partition/free-axis reductions,
-    masking, and accumulation. For runnable kernels, start from the official NKI guide and samples:
-        https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/index.html
+    ``nki.language`` API (the standalone ``nki`` package; NKI 0.8.0 in Neuron 2.34) operates on
+    tiles with explicit partition/free-axis reductions, masking, and accumulation. For runnable
+    kernels, start from the official NKI guide and samples (and, for older kernels, AWS's NKI
+    Kernel Migration Guide):
+        https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/index.html
     To develop/validate kernels without burning Trainium time, use NKI's simulation mode
-    (``nki.simulate_kernel`` / ``baremetal``-style simulation) on CPU first — see the NKI docs.
+    (``nki.simulate``) on CPU first — see the NKI docs.
 
-⚠️ KNOWN BUG — NKI TRACE CACHE (https://github.com/aws-neuron/aws-neuron-sdk/issues/1454)
-    ``import torch_neuronx`` enables NKI's trace cache, which ignores constants captured from a
-    kernel's enclosing scope. Factory-made kernels that differ only in such a constant can silently
+⚠️ NKI TRACE CACHE (https://github.com/aws-neuron/aws-neuron-sdk/issues/1454, closed by AWS as
+    working as designed) — ``import torch_neuronx`` enables NKI's trace cache, which assumes a kernel
+    is a pure function of its declared arguments and so ignores constants captured from its
+    enclosing scope. Factory-made kernels that differ only in such a constant can silently
     reuse the first kernel's trace. Several sketches below build kernels inside functions, so if you
     adapt them, launch with ``NKI_ENABLE_TRACE_CACHE=0`` in the environment or pass the constants
     as kernel arguments.
@@ -89,8 +92,8 @@ Warning:
     Always profile and validate optimizations against standard implementations.
 """
 
-import neuronxcc.nki as nki
-import neuronxcc.nki.language as nl
+import nki  # NKI 0.8.0: neuronxcc.nki was removed from neuronx-cc in Neuron 2.34
+import nki.language as nl
 import numpy as np
 import torch
 

@@ -258,7 +258,7 @@ def render(clock: str | None = None) -> str:
     lines.append("")
     lines.append(
         "The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+, "
-        '`device="neuron"`; public beta as of Neuron SDK 2.33). These are the runs the coverage '
+        '`device="neuron"`; public beta as of Neuron SDK 2.34). These are the runs the coverage '
         "line counts."
     )
     lines.append("")

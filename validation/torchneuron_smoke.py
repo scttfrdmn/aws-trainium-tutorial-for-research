@@ -6,9 +6,9 @@ quickstart. This script runs that same check on real hardware and writes a prove
 (`validation/results/torchneuron_smoke@<instance>.json`) so the section can point at a real run
 instead of being labeled unvalidated.
 
-Run it INSIDE a TorchNeuron environment on Trn2/Trn3, e.g. on the 2.33 multi-framework DLAMI:
+Run it INSIDE a TorchNeuron environment on Trn2/Trn3, e.g. on the 2.34 multi-framework DLAMI:
 
-    . /opt/aws_neuronx_venv_torch_neuronx_2_14_0/bin/activate
+    . /opt/aws_neuronx_venv_torch_neuronx_2_14_3_1/bin/activate   # 2.34 (2_14_0 on 2.33)
     python -m validation.torchneuron_smoke
 
 It is NOT a registered example: it checks the TorchNeuron stack itself (the tutorial's default

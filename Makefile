@@ -31,10 +31,11 @@ else
 endif
 	pre-commit install
 
-# Neuron SDK 2.33 pins. TorchNeuron (torch-neuronx 2.14, `device="neuron"`) is the default path and
-# a public beta on Trn2/Trn3 only. PyTorch/XLA (torch-neuronx 2.9) is optional there and the only path
-# on Trn1/Inf2. On a Neuron DLAMI, activate its bundled venv instead of installing:
-#   TorchNeuron: /opt/aws_neuronx_venv_torch_neuronx_2_14_0  (multi-framework DLAMI)
+# Neuron SDK 2.34 pins. TorchNeuron (torch-neuronx 2.14, `device="neuron"`) is the default path and
+# a public beta on Trn2/Trn3 only. PyTorch/XLA (torch-neuronx 2.9) is optional: AWS no longer supports
+# it for training (since Neuron 2.30), and its Inf2/Trn1 inference is in maintenance mode. On a Neuron
+# DLAMI, activate its bundled venv instead of installing (names are SDK-versioned):
+#   TorchNeuron: /opt/aws_neuronx_venv_torch_neuronx_*  (2_14_3_1 on the 2.34 multi-framework DLAMI)
 #   XLA:         /opt/aws_neuronx_venv_pytorch_2_9*          (PyTorch 2.9 DLAMI)
 # The CPU torch index keeps pip from pulling multi-GB CUDA torch wheels. uv's default first-index
 # strategy can strand packages on one index, so ask it to match pip and pick the best version.
@@ -52,7 +53,7 @@ install-neuron: ## Install TorchNeuron (default; Trn2/Trn3, beta; standalone whe
 	$(NEURON_PIP) $(TORCHNEURON_PKGS) $(NEURON_PIP_INDEXES)
 	@echo "✅ TorchNeuron installed (check: python -c 'import torch; print(torch.neuron.is_available())')"
 
-install-neuron-xla: ## Install PyTorch/XLA torch-neuronx 2.9 (the only path on Trn1/Inf2)
+install-neuron-xla: ## Install PyTorch/XLA torch-neuronx 2.9 (optional; training unsupported by AWS since 2.30)
 	@echo "Installing PyTorch/XLA (torch-neuronx 2.9) from the AWS Neuron pip index..."
 	$(NEURON_PIP) $(NEURON_XLA_PKGS) $(NEURON_PIP_INDEXES)
 	@echo "✅ PyTorch/XLA Neuron stack installed"
