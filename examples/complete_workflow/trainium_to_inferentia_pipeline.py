@@ -2,9 +2,9 @@
 """Train on Trainium → serve on Inferentia: the end-to-end shape of a research deployment.
 
 This is the tutorial's **"train then serve"** example. It shows how the two halves of an ML
-project fit together on Neuron hardware: you train on a Trainium instance (the PyTorch/XLA path
-the other examples teach), then **compile the trained model once for inference** and serve it on a
-cheaper Inferentia instance behind an HTTP endpoint — with cost tracking on both phases.
+project fit together on Neuron hardware: you train on a Trainium instance (the optional PyTorch/XLA
+path the other examples also teach), then **compile the trained model once for inference** and serve
+it on a cheaper Inferentia instance behind an HTTP endpoint — with cost tracking on both phases.
 
 > **Assumed knowledge:** you've run the [biomedical NER example](../use_cases/biomedical_ner.py)
 > (so the XLA training path is familiar) and read the
@@ -28,15 +28,18 @@ The training loop runs on the **XLA lazy-tensor** path (`xm.xla_device()`, `xm.o
 *frozen inference graph* and saved — you serve that. You cannot backprop through a traced graph;
 `trace()` is for inference only. Getting this boundary right is the whole point of the example.
 
-## Platform note (October 2026)
+## Platform note (Neuron 2.34, December 2026)
 
 AWS positions **Trainium2 for both training and inference**, and NxD Inference dropped Inf2/Trn1
 support in Neuron 2.29. This example serves on **Inf2** for simplicity and to show the classic
-train-Trn/serve-Inf split. `torch_neuronx.trace()` is the PyTorch/XLA inference path, which AWS ends on
-Trn2/Trn3 in Neuron 2.34; it remains the serving path on **Inf2/Trn1**, which is what this example
-uses. The Trn2/Trn3 alternative for a model like this BERT classifier is TorchNeuron +
-`torch.compile`, which is still beta and not covered here yet. (vLLM Neuron is for LLM serving,
-not a sequence classifier, so it is not the right tool for this example.) See
+train-Trn/serve-Inf split. `torch_neuronx.trace()` is the PyTorch/XLA inference path, which AWS
+ended on Trn2/Trn3 in Neuron 2.34; it remains the serving path on **Inf2/Trn1**, which is what this
+example uses, in maintenance mode (critical fixes only) since Neuron 2.31. The training side runs
+PyTorch/XLA, which AWS hasn't supported for training since Neuron 2.30 (it still works, without
+fixes). The Trn2/Trn3 alternative for a model like this BERT classifier is TorchNeuron, eager or
+`torch.compile(backend="neuron")`, still public beta in Neuron 2.34 and not covered here yet
+(issue #25). vLLM Neuron 0.32.0.1.3.0 is GA for LLMs, but its pooling support is `embed` only (no
+`classify`), so it can't serve this sequence classifier. See
 [`../../VERSION_MATRIX.md`](../../VERSION_MATRIX.md) for the decision guide.
 
 ## Cost numbers are illustrative
@@ -399,8 +402,9 @@ def train_model():
     # --- Compile the trained model for Inferentia (inference) -------------------------------
     # Reload best weights onto CPU, then trace once for inference. Tracing happens on CPU
     # tensors; torch_neuronx.trace() compiles the inference graph for Inf2/Trn1 serving.
-    # (On Trn2/Trn3 the PyTorch/XLA inference path ends in Neuron 2.34; the TorchNeuron +
-    # torch.compile alternative there is beta and not covered by this example yet.)
+    # (On Trn2/Trn3 the PyTorch/XLA inference path ended in Neuron 2.34, and on Inf2/Trn1 it is in
+    # maintenance mode since 2.31; the TorchNeuron eager/torch.compile alternative on Trn2/Trn3 is
+    # beta and not covered by this example yet, issue #25.)
     print("🔧 Compiling best model for Inferentia inference...")
     best_ckpt = torch.load('/home/ubuntu/results/checkpoint.pt', map_location='cpu')
     cpu_model = AutoModelForSequenceClassification.from_pretrained(
@@ -834,9 +838,11 @@ def main() -> None:
             "review the code and supply your own dataset first. Then re-run with, e.g.:\n"
             "    python trainium_to_inferentia_pipeline.py --run \\\n"
             "        --bucket my-ml-bucket --dataset-path s3://my-ml-bucket/data.tar.gz\n\n"
-            "Note: trace() serving targets Inf2/Trn1. On Trn2/Trn3 the PyTorch/XLA inference path\n"
-            "ends in Neuron 2.34; the TorchNeuron + torch.compile alternative is beta and not\n"
-            "covered here yet. See VERSION_MATRIX.md for the decision guide."
+            "Note: trace() serving targets Inf2/Trn1 (maintenance mode since Neuron 2.31). On\n"
+            "Trn2/Trn3 the PyTorch/XLA inference path ended in Neuron 2.34; the TorchNeuron\n"
+            "eager/torch.compile alternative is beta and not covered here yet. Training uses\n"
+            "PyTorch/XLA, which AWS hasn't supported for training since Neuron 2.30.\n"
+            "See VERSION_MATRIX.md for the decision guide."
         )
         return
 

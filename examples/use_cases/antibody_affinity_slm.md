@@ -47,9 +47,11 @@ python examples/use_cases/antibody_affinity_slm.py
 ANTIBODY_DEVICE=xla python examples/use_cases/antibody_affinity_slm.py
 ```
 
-`ANTIBODY_COMPILE=1` adds `torch.compile(backend="neuron")` on TorchNeuron. bf16 autocast is the
-`autocast_bf16` config key (off by default; the harness's `antibody_affinity_slm_bf16` entry turns it
-on). Score this example on several seeds, not one run (see Status).
+`ANTIBODY_COMPILE=1` adds `torch.compile(backend="neuron")` on TorchNeuron. On Neuron 2.34 that
+requires `dynamic=False`, so each new shape recompiles; the fixed `max_length=160` and `drop_last`
+keep the shape constant. bf16 autocast is the `autocast_bf16` config key (off by default; the
+harness's `antibody_affinity_slm_bf16` entry turns it on). Score this example on several seeds, not
+one run (see Status).
 
 > **Data source — why Hugging Face, not RODA?** The AWS Registry of Open Data has no antibody /
 > protein-binding benchmark; AbBibench lives on Hugging Face. (The
@@ -79,16 +81,20 @@ threshold 0.40), not a single run. Spearman on this small, hard split swings a l
 seed: on trn2.3xlarge (XLA, 2026-10-29) seeds 1–5 gave 0.41 ± 0.12, with one seed at 0.21, so whether
 a single run clears the gate is mostly luck. The harness runs seeds 1–5 by default (overridable with
 `--seeds`); each seed's artifact still records its own pass/fail, and a lone run shows in
-`VALIDATED.md` as "insufficient seeds".
+`VALIDATED.md` as "insufficient seeds". The harness's exit code follows the mean gate too (#144): a
+sweep whose mean passes exits 0 even when single seeds miss.
 
 ### TorchNeuron (default path)
 
-✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33.38, torch-neuronx 2.14.3, fp32):
-**Spearman 0.430 ± 0.091**, passing the 0.40 mean gate (seeds 1–5: 0.297, 0.479, 0.487, 0.375,
-0.513; two seeds miss 0.40 on their own, which is why the gate is a mean). The harness sweep on
-2026-12-01 reproduced the earlier manual run (issue #24) seed for seed. See
+✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33.38, torch-neuronx 2.14.3, fp32;
+2.34 re-run pending): **Spearman 0.430 ± 0.091**, passing the 0.40 mean gate (seeds 1–5: 0.297,
+0.479, 0.487, 0.375, 0.513; two seeds miss 0.40 on their own, which is why the gate is a mean). The
+harness sweep on 2026-12-01 reproduced the earlier manual run (issue #24) seed for seed. See
 [`/VALIDATED.md`](../../VALIDATED.md). To rerun on a Trn2 instance, in the TorchNeuron venv:
 `python -m validation.run_on_hardware --in-instance --example antibody_affinity_slm` (seeds 1–5).
+
+**Seeds aren't comparable across SDKs.** TorchNeuron's RNG streams on Neuron 2.34 differ from 2.33's,
+so a 2.34 sweep won't reproduce the per-seed values above bit for bit. Compare the 5-seed mean.
 
 Why fp32: with bf16 autocast, the harness 5-seed sweep on the same instance type **failed**, at
 Spearman **0.354 ± 0.023** (`antibody_affinity_slm_bf16`, issue #24). The gap was consistent across
@@ -96,6 +102,9 @@ seeds, so the TorchNeuron default turns autocast off. (On XLA the setting is a n
 the compiler.)
 
 ### Optional: PyTorch/XLA
+
+> **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
+> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 ✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33.38, torch-neuronx 2.9): **Spearman
 0.41 ± 0.12**, passing the 0.40 mean gate. Single-seed runs on 2.33.38 gave 0.474 (`trn1.2xlarge`) and

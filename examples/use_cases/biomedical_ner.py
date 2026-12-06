@@ -9,9 +9,10 @@ pharmacovigilance), and NCBI-disease is a standard benchmark for it.
 
 What this demonstrates for Trainium users:
     * Both PyTorch backends for Trainium from one script. ``device="auto"`` (the default) runs on
-      TorchNeuron (the native ``"neuron"`` device, Trn2/Trn3, public beta as of Neuron SDK 2.33) when
-      it is installed, else on PyTorch/XLA (`xm.xla_device()`, `xm.optimizer_step`, `xm.mark_step`;
-      torch-neuronx 2.9, the only option on Trn1), else on CPU.
+      TorchNeuron (the native ``"neuron"`` device, Trn2/Trn3, still public beta in Neuron SDK 2.34)
+      when it is installed, else on PyTorch/XLA (`xm.xla_device()`, `xm.optimizer_step`,
+      `xm.mark_step`; torch-neuronx 2.9, the only option on Trn1, and unsupported by AWS for training
+      since Neuron 2.30), else on CPU.
     * **Build in the form the hardware wants** -- the single most important lesson. Verified on a
       real trn1.2xlarge (re-run on Neuron 2.31.13 / transformers 5.13: eval_f1 0.8467; the bf16
       findings below first reproduced on 2.30):

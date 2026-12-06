@@ -5,16 +5,21 @@
 > the TorchNeuron venv the script says so and exits. There's no TorchNeuron port. On Trn2,
 > optimum-neuron 0.4.5 still pins its own older stack (torch-neuronx 2.8, Python <3.12), so it gets
 > a separate venv there (see Install).
+>
+> **Its training runs on a stack AWS no longer supports.** AWS hasn't supported PyTorch/XLA for
+> training on Trainium since Neuron 2.30. The runs below worked (Trn1 on Neuron 2.30, Trn2 on the
+> 2.33 DLAMI), but this stack gets no fixes, and Trn1 has no AWS-supported training path on current
+> Neuron.
 
 > **Assumed knowledge:** you've fine-tuned (or understand) an LLM with LoRA/PEFT, and you've read
 > the [best-practices chapter](../../docs/trainium_development_best_practices.md).
-> **What you'll get:** the real, supported way to LoRA-fine-tune a current-gen open LLM on Trainium
-> via Hugging Face **optimum-neuron** — the most common 2026 researcher workflow.
+> **What you'll get:** the Hugging Face way to LoRA-fine-tune a current-gen open LLM on Trainium via
+> **optimum-neuron** — the most common 2026 researcher workflow.
 
 This mirrors the public optimum-neuron Qwen3 example
 ([code](https://github.com/huggingface/optimum-neuron/blob/main/examples/training/qwen3/finetune_qwen3.py) ·
 [tutorial](https://huggingface.co/docs/optimum-neuron/training_tutorials/finetune_qwen3)), adapted to
-this repo's conventions. The stack is the documented, supported one: `NeuronModelForCausalLM` +
+this repo's conventions. The stack is the one optimum-neuron documents: `NeuronModelForCausalLM` +
 `NeuronSFTTrainer` + PEFT `LoraConfig`.
 
 ## ⚠️ Hardware-only — no CPU smoke path
@@ -32,9 +37,12 @@ instructions and exits.
 pip install "optimum-neuron[training]"
 ```
 
-**On Trn2** (validated on `trn2.3xlarge`, Neuron 2.33 DLAMI): optimum-neuron, even 0.4.5, pins the
-2.26-era stack (`torch-neuronx 2.8`, `neuronx-cc 2.21`, Python <3.12, NumPy <2), so it needs its own
-venv: Python 3.11 (we used uv), `optimum-neuron[training]`, plus `pyarrow<19`.
+Check which DLAMI you launch: the 2.33 and 2.34 multi-framework DLAMIs have no PyTorch/XLA venv, and
+the PyTorch 2.9 DLAMI that ships one hasn't been published since Neuron 2.32.
+
+**On Trn2** (validated on `trn2.3xlarge`, Neuron 2.33 DLAMI; not yet re-run on 2.34): optimum-neuron,
+even 0.4.5, pins the 2.26-era stack (`torch-neuronx 2.8`, `neuronx-cc 2.21`, Python <3.12, NumPy <2),
+so it needs its own venv: Python 3.11 (we used uv), `optimum-neuron[training]`, plus `pyarrow<19`.
 
 > **Gotcha (verified on hardware):** installing `trl`/`peft` *unpinned* gives newer versions and
 > breaks with `ImportError: cannot import name 'clone_chat_template' from 'trl.models'`.
@@ -61,7 +69,7 @@ torchrun --nproc_per_node=32 examples/use_cases/qwen3_lora_finetune.py \
 
 | Concept | How |
 |---|---|
-| Supported LLM-training path | `optimum-neuron` `NeuronSFTTrainer` (not a hand-rolled loop) |
+| Hugging Face LLM-training path | `optimum-neuron` `NeuronSFTTrainer` (not a hand-rolled loop) |
 | Tensor parallelism | `--tensor_parallel_size` + `trn_config` shard the model across cores |
 | Parameter-efficient FT | PEFT `LoraConfig` passed via `peft_config=` |
 | bf16-native | `bf16=True` — Trainium accumulates FP32 in PSUM (best-practices §4) |

@@ -29,13 +29,15 @@ the registry thresholds (`metric >= min`).
 
 ## Backends and registry keys
 
-TorchNeuron is the default path; PyTorch/XLA is optional (the only path on Trn1). `--backend` picks one
-per launch, because the two need different venvs:
+TorchNeuron is the default path; PyTorch/XLA is optional (the only path on Trn1). AWS no longer
+supports PyTorch/XLA for training (since Neuron 2.30): the `<key>_xla` entries still run, and are
+validated on Neuron 2.33.38, but that stack gets no fixes. `--backend` picks one per launch, because
+the two need different venvs:
 
 | `--backend` | Runs | Typical instance | DLAMI and its venv | Venv guard |
 |---|---|---|---|---|
-| `neuron` (default) | the plain keys | `trn2.3xlarge` (the `--instance` default) | multi-framework; `/opt/aws_neuronx_venv_torch_neuronx_*` | `torch.neuron.is_available()` |
-| `xla` | the `<key>_xla` keys | `trn1.2xlarge` (pass `--instance`), or a Trn2 | PyTorch 2.9; `/opt/aws_neuronx_venv_pytorch_2_9*` | `torch_xla` + `torch_neuronx` import |
+| `neuron` (default) | the plain keys | `trn2.3xlarge` (the `--instance` default) | multi-framework; `/opt/aws_neuronx_venv_torch_neuronx_*` (`_2_14_3_1` on 2.34) | `torch.neuron.is_available()` |
+| `xla` | the `<key>_xla` keys | `trn1.2xlarge` (pass `--instance`), or a Trn2 | PyTorch 2.9 (not published since 2.32; its SSM parameter is frozen at a 20260813 build); `/opt/aws_neuronx_venv_pytorch_2_9*` | `torch_xla` + `torch_neuronx` import |
 
 `--backend` selects the `--all` set, the venv guard, the DLAMI and the `--create-venv` stack. A local
 launch refuses keys from the other backend.
@@ -59,7 +61,11 @@ launch refuses keys from the other backend.
 backend differs from its entry's (e.g. a TorchNeuron entry that fell back to CPU) is ❌ failed.
 
 **Seeds.** Entries with `default_seeds` run once per seed; `antibody_affinity_slm` uses seeds 1–5 and
-is gated on the mean. `--seeds N …` overrides.
+is gated on the mean. `--seeds N …` overrides. The harness's exit code follows the same mean gate as
+VALIDATED.md (#144): a full sweep passes when the mean of that run's seed artifacts meets the threshold,
+even if single seeds miss it, and fails when the mean doesn't. If a seed's artifact is missing (e.g. its
+child process crashed), the per-run outcomes stand. Seeded TorchNeuron results from Neuron 2.34 aren't
+bit-comparable with 2.33: its random streams changed for the default seed and for seeds ≥ 2^24.
 
 ## Usage
 
@@ -74,9 +80,9 @@ python -m validation.run_on_hardware --example ner_biomedical
 python -m validation.run_on_hardware --capacity-reservation-id cr-... --az <block-az> \
     --bootstrap --example ner_biomedical --yes
 
-# 2b) Optional PyTorch/XLA path on Trn1 (spot + auto-terminate + --cost-limit). --cache-url points
-#     NEURON_COMPILE_CACHE_URL at S3 so compiled XLA graphs survive throwaway instances (see
-#     best-practices §1b). It only helps XLA: it had no effect on TorchNeuron in our tests.
+# 2b) Optional PyTorch/XLA path on Trn1 (spot + auto-terminate + --cost-limit). With --backend xla,
+#     --cache-url points NEURON_COMPILE_CACHE_URL at S3 so compiled XLA graphs survive throwaway
+#     instances (see best-practices §1b). AWS no longer supports XLA training (since 2.30); it runs.
 python -m validation.run_on_hardware --instance trn1.2xlarge --region us-east-2 --backend xla \
     --bootstrap --example ner_biomedical_xla --cache-url s3://my-bucket/neuron-cache --yes
 
@@ -91,7 +97,13 @@ python -m validation.render_status --check    # exit 1 if anything is unvalidate
 
 Other launch flags (see `--help`):
 - With `--bootstrap`, `--venv PATH` activates a specific venv, and `--create-venv` builds it with the
-  backend's stack (e.g. `--backend xla` on the 2.33 multi-framework DLAMI, which has no XLA venv).
+  backend's stack (e.g. `--backend xla` on the 2.33/2.34 multi-framework DLAMI, which has no XLA venv).
+- `--cache-url` sets the compile cache for the run, per backend:
+  - `--backend xla`: `NEURON_COMPILE_CACHE_URL`. An `s3://` URL persists compiled graphs across
+    instances.
+  - `--backend neuron`: `TORCH_NEURONX_NEFF_CACHE_DIR`, TorchNeuron's NEFF cache, which is a local
+    directory (default `/tmp/neff_cache`). Pass a path; an `s3://` URL is rejected. TorchNeuron
+    ignores `NEURON_COMPILE_CACHE_URL`, which is why it had no effect in our earlier tests.
 - `--results-s3 s3://…` with `--iam-instance-profile` copies artifacts back from a self-terminating
   instance.
 - `--image-id` pins an AMI instead of the SSM-resolved DLAMI.

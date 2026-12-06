@@ -48,8 +48,10 @@ DISTILL_DEVICE=xla python examples/use_cases/distill_ner_slm.py
 ```
 
 `DISTILL_COMPILE=1` wraps teacher and student in `torch.compile(backend="neuron")` on TorchNeuron;
-the validated TorchNeuron run was eager (the default). On XLA each step is one
-`xm.optimizer_step()` / `xm.mark_step()`; on TorchNeuron it's a plain `optimizer.step()`.
+the validated TorchNeuron run was eager (the default). On Neuron 2.34 `torch.compile` requires
+`dynamic=False`, so each new shape recompiles; the NER pipeline's fixed shapes and `drop_last` keep
+it to one shape. On XLA each step is one `xm.optimizer_step()` / `xm.mark_step()`; on TorchNeuron
+it's a plain `optimizer.step()`.
 
 The teacher is fine-tuned inline so the example is self-contained; point `teacher_ckpt` at a saved
 teacher to skip that and distill directly.
@@ -83,12 +85,15 @@ example) is NER-specific.
 
 ### TorchNeuron (default path)
 
-✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager, the
-harness config: 2000 train / 600 eval sentences, 2 teacher + 3 distillation epochs): student eval_f1
-**0.5875** (gate: ≥ 0.55), 198 s wall-clock for the harness run. The same config on PyTorch/XLA on
-the same instance type gave 0.5732 in 1273 s.
+✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager; 2.34
+re-run pending; the harness config: 2000 train / 600 eval sentences, 2 teacher + 3 distillation
+epochs): student eval_f1 **0.5875** (gate: ≥ 0.55), 198 s wall-clock for the harness run. The same
+config on PyTorch/XLA on the same instance type gave 0.5732 in 1273 s.
 
 ### Optional: PyTorch/XLA
+
+> **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
+> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 ✅ **Hardware-validated on trn1.2xlarge** (Neuron 2.30, torch 2.9.1): teacher eval_f1 **0.8023**,
 distilled student eval_f1 **0.5732** — **71.4% of the teacher's F1 at 3.8× fewer parameters**.

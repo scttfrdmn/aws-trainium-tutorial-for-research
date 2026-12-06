@@ -57,7 +57,8 @@ small-conv CNNs are the ideal Trainium CV workload.
 
 ## Scaling across cores (throughput, a *different* axis)
 
-> **XLA-only.** This script's torchrun data-parallel path uses PyTorch/XLA DDP. Under torchrun,
+> **XLA-only.** This script's torchrun data-parallel path uses PyTorch/XLA DDP, a training stack
+> AWS hasn't supported since Neuron 2.30 (it still works, without fixes). Under torchrun,
 > `device="auto"` means `xla`; with `device="neuron"`, or `auto` without `torch_xla` installed, it
 > stops with an error rather than running one copy per rank. For native PyTorch DDP on TorchNeuron,
 > see [`examples/distributed/data_parallel_ner.py`](../distributed/data_parallel_ner.py).
@@ -123,13 +124,16 @@ TorchNeuron run was eager (the default).
 
 ### TorchNeuron (default path)
 
-✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager):
-`eval_acc = 0.75` on the held-out RODA patches, **108 s** wall-clock for the whole harness run. Eager
-TorchNeuron has no up-front whole-graph compile (each op compiles the first time it sees a shape),
-and this run showed none of the long cold compile described below. The same config on PyTorch/XLA on
-the same instance type took 636 s.
+✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager; 2.34
+re-run pending): `eval_acc = 0.75` on the held-out RODA patches, **108 s** wall-clock for the whole
+harness run. Eager TorchNeuron has no up-front whole-graph compile (each op compiles the first time
+it sees a shape), and this run showed none of the long cold compile described below. The same config
+on PyTorch/XLA on the same instance type took 636 s.
 
 ### Optional: PyTorch/XLA
+
+> **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
+> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 ✅ **Hardware-validated on `trn1.2xlarge`** (us-west-2, Neuron 2.30 / torch 2.9.1): `eval_acc = 0.75`
 on the held-out RODA patches (4 classes: Tree/Grassland/Cropland/Built-up), trained end-to-end on
@@ -148,7 +152,8 @@ path, **not** a bigger accelerator:
   in ~1.5 min** (`Using a cached neff`, 0 recompiles). Compilation needs only CPU, so you can even
   pre-compile on a cheap compute instance and let the trn1.2xlarge consume the cache
   (see [best-practices §1](../../docs/trainium_development_best_practices.md)). This is XLA-only:
-  `NEURON_COMPILE_CACHE_URL` had no effect on TorchNeuron in our measurements.
+  TorchNeuron ignores `NEURON_COMPILE_CACHE_URL`, which is why it had no effect in our measurements.
+  Its NEFF cache is the local directory `TORCH_NEURONX_NEFF_CACHE_DIR` (default `/tmp/neff_cache`).
 
 It's also a live example of this repo's thesis: a small-conv CNN is *not* the shape the array wants —
 the [utilization spike](cv_utilization_spike.md) measured this same CNN at 2.33× (TorchNeuron,

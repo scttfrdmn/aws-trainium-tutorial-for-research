@@ -36,8 +36,9 @@ We welcome several types of contributions:
    make install-neuron       # only on a Neuron instance: TorchNeuron, the default path (Trn2/Trn3)
    make install-neuron-xla   # ...or, in its own venv, the optional PyTorch/XLA stack (Trn1, optimum-neuron)
    ```
-   On a Neuron DLAMI you can activate its bundled venv instead (TorchNeuron on the 2.33
-   multi-framework DLAMI: `/opt/aws_neuronx_venv_torch_neuronx_2_14_0`).
+   On a Neuron DLAMI you can activate its bundled venv instead (TorchNeuron on the multi-framework
+   DLAMI: `/opt/aws_neuronx_venv_torch_neuronx_*`, `_2_14_3_1` on 2.34). AWS no longer supports the
+   PyTorch/XLA stack for training (since Neuron 2.30); it stays here as the optional path.
 
 3. **Run the checks**:
    ```bash
@@ -90,9 +91,9 @@ We especially welcome examples from new research domains. Follow `examples/use_c
   shared helpers in `examples/use_cases/_device.py`. TorchNeuron is the tutorial's default path.
 - **Return `"backend"` from `run()`**: the backend that actually ran. The harness records it and fails
   a full run whose backend doesn't match its registry entry (e.g. a silent CPU fallback).
-- **Keep PyTorch/XLA working where feasible** (`device="xla"`). It's the only path on Trn1. If your
-  example needs XLA (e.g. it uses optimum-neuron), say so in its docs and check for the XLA stack at
-  startup.
+- **Keep PyTorch/XLA working where feasible** (`device="xla"`). It's the only path on Trn1 (AWS no
+  longer supports it for training, since Neuron 2.30, but it still runs). If your example needs XLA
+  (e.g. it uses optimum-neuron), say so in its docs and check for the XLA stack at startup.
 - **Register it** in `EXAMPLES` in `validation/registry.py`, under a plain key (the TorchNeuron entry);
   the registry derives its `<key>_xla` entry automatically (see [`validation/README.md`](validation/README.md)).
 
