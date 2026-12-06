@@ -16,16 +16,39 @@
 > literally happened during validation — including the mistakes — and we say which backend it was
 > on. Official AWS Neuron, PyTorch-XLA and PyTorch docs are linked throughout.
 
-This tutorial's default PyTorch path is **TorchNeuron** (`torch-neuronx` 2.13 / 2.14, Trn2/Trn3; an
-AWS public beta as of Neuron SDK 2.33): Trainium is an ordinary `"neuron"` device, ops run eagerly,
-and `torch.compile(backend="neuron")` is optional. **PyTorch/XLA** (`torch-neuronx` 2.9) is optional:
-it's the only path on Trn1, and some libraries still need it (see the
-[CUDA→Neuron chapter](main_tutorial_doc.md#cuda-migration)). Either way, the Neuron compiler
+This tutorial's default PyTorch path is **TorchNeuron** (`torch-neuronx` 2.13 / 2.14, Trn2/Trn3;
+still an AWS public beta in Neuron SDK 2.34): Trainium is an ordinary `"neuron"` device, ops run
+eagerly, and `torch.compile(backend="neuron")` is optional. **PyTorch/XLA** (`torch-neuronx` 2.9) is
+optional: it's the only path on Trn1, and some libraries still need it (see the
+[CUDA→Neuron chapter](main_tutorial_doc.md#cuda-migration)). AWS hasn't supported it for training
+since Neuron 2.30. Either way, the Neuron compiler
 (`neuronx-cc`) compiles your work **ahead of time** into a hardware binary before it executes: per op
 and per shape in TorchNeuron's eager mode, per graph under `torch.compile` or XLA. The hardware is
 **bf16-native** and wants **static shapes**. This is fundamentally different from eager CUDA, and
 almost every Trainium surprise traces back to ignoring one of those three properties (AOT, bf16,
 static). Rules that only apply to XLA sit under **"Optional: PyTorch/XLA"** labels.
+
+<a id="what-changed-in-neuron-234"></a>
+
+> **What changed in Neuron 2.34 (TorchNeuron 2.14.3.1).** This chapter's TorchNeuron measurements
+> are from Neuron 2.33 and haven't been rerun on 2.34 yet. AWS's 2.34 release changes several
+> things they touch:
+> - **Dynamic NKI kernels are on by default** for eager scatter/gather/indexing,
+>   `AdamW(fused=True)` and `torch._grouped_mm`. `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0`
+>   restores the 2.33 behavior, which is how to A/B the two.
+> - **A stalled op now times out.** An op stalled for 600 s raises a `RuntimeError` (the limit is
+>   `TORCH_NEURONX_STALL_TIMEOUT`). Watch for it in multi-rank runs where one rank is still
+>   compiling.
+> - **Random streams changed** (for the default seed and for seeds ≥ 2^24), so seeded results
+>   aren't bit-comparable with 2.33.
+> - **`torch.compile` requires `dynamic=False`.** Each new shape is a recompile, so pad or bucket
+>   (§1a). `fullgraph=True` can now raise `Unsupported` in cases where its results differed from
+>   eager.
+> - **Compiled graphs** are no longer slow on the first call after a cache hit, and don't recompile
+>   across venvs. The NEFF cache is the local `TORCH_NEURONX_NEFF_CACHE_DIR` (§1b).
+> - **Precision:** bf16 `layer_norm` and reductions now accumulate in fp32 (§4). A compiler note:
+>   an fp32 matmul can run at bf16 precision when one of its inputs is cast from bf16 inside the
+>   graph.
 
 ## A cautionary tale: the day we tried to outsmart the hardware
 
@@ -66,7 +89,9 @@ per shape**. The first call of a matmul took 55 s, the repeat 0.0008 s, and the 
 (`TORCH_LOGS=recompiles`), and a data-dependent op splits the graph with a **graph break**
 (`TORCH_LOGS=graph_breaks`, `torch._dynamo.explain`).
 
-> **Optional: PyTorch/XLA (Trn1, and libraries that need it).** PyTorch/XLA does **not** run your ops
+> **Optional: PyTorch/XLA (Trn1, and libraries that need it).** AWS hasn't supported PyTorch/XLA
+> for training since Neuron 2.30: it still works (validated here on 2.33.38) but gets no fixes, and
+> Trn1 has no AWS-supported training path on current Neuron. PyTorch/XLA does **not** run your ops
 > the moment you write them. It *records* them lazily into a graph, and nothing actually executes
 > until something forces it — that something is `xm.mark_step()` (or reading a tensor's value).
 > `mark_step()` means "compile and run everything I've recorded since the last one." This is why the
@@ -106,11 +131,14 @@ mistake costs compiles on TorchNeuron too.
 
 **b) Persist the compile cache** so you only pay compilation *once*, ever.
 
-On **TorchNeuron**, the measured answer is that `NEURON_COMPILE_CACHE_URL` had **no effect**: no
-files were written. So the S3 recipe below doesn't carry TorchNeuron compiles to a fresh instance;
-budget a cold compile on each new box. Warm re-runs do get faster: the NER exemplar under
-`torch.compile` trained for 49 min on a cold cache against ~13 min warm. Where TorchNeuron keeps
-those artifacts isn't something this tutorial has measured.
+On **TorchNeuron**, the measured answer (Neuron 2.33) is that `NEURON_COMPILE_CACHE_URL` had **no
+effect**: no NEFFs were written there. That's expected, because TorchNeuron doesn't read it. Its
+NEFF cache is a local directory, `TORCH_NEURONX_NEFF_CACHE_DIR` (default `/tmp/neff_cache`), and
+AWS documents no S3 cache for it. So the S3 recipe below doesn't carry TorchNeuron compiles to a
+fresh instance; budget a cold compile on each new box. Warm re-runs do get faster: the NER exemplar
+under `torch.compile` trained for 49 min on a cold cache against ~13 min warm. The validation
+harness's `--cache-url` sets `TORCH_NEURONX_NEFF_CACHE_DIR` on `--backend neuron` (a local path;
+`s3://` is rejected) and `NEURON_COMPILE_CACHE_URL` on `--backend xla`.
 
 > **Optional: PyTorch/XLA — persist the cache, and in the cloud point it at S3.**
 > ```bash
@@ -279,6 +307,9 @@ Source: AWS's [build your first model](https://awsdocs-neuron.readthedocs-hosted
 
 ### Optional: the PyTorch/XLA skeleton (Trn1, and libraries that need it)
 
+AWS hasn't supported PyTorch/XLA for training since Neuron 2.30. This skeleton still works (the XLA
+path is validated here on 2.33.38), but it gets no fixes.
+
 ```python
 import torch
 import torch_xla.core.xla_model as xm
@@ -331,7 +362,8 @@ the fix below is never "turn bf16 off" by reflex.
   5-seed Spearman of **0.354 ± 0.023**, against **0.430 ± 0.091** in fp32, so
   `antibody_affinity_slm` runs fp32 on TorchNeuron. The other examples keep bf16. That's a measured
   accuracy trade on one small model, decided by comparing both, not a flag reached for to hide a
-  symptom.
+  symptom. It was measured on Neuron 2.33. Neuron 2.34 makes bf16 `layer_norm` and reductions
+  accumulate in fp32, so the comparison is worth repeating after an upgrade.
 
 ### Optional: PyTorch/XLA — the bf16 SDPA `nan` lesson
 
@@ -369,7 +401,7 @@ See the [Neuron compiler data-types guidance](https://awsdocs-neuron.readthedocs
 | Timing without sync | you measure queueing (a 4096 matmul "took" 0.1 ms, not ~4 ms) | warm-up run + `torch.neuron.synchronize()` before stopping the clock | TorchNeuron |
 | Assuming `torch.compile` is faster | NER: 31 samples/s compiled vs 199.5 eager | measure both; compile where it wins (cv spike: 0.80 → 2.33) | TorchNeuron |
 | Assuming bf16 autocast is free | antibody Spearman 0.354 bf16 vs 0.430 fp32 | compare against fp32; keep bf16 unless fp32 measurably wins | TorchNeuron |
-| Expecting `NEURON_COMPILE_CACHE_URL` to help | no files written | budget a cold compile per new instance | TorchNeuron |
+| Expecting `NEURON_COMPILE_CACHE_URL` to help | no files written (TorchNeuron's cache is the local `TORCH_NEURONX_NEFF_CACHE_DIR`) | budget a cold compile per new instance | TorchNeuron |
 | Op with no device lowering | an error (no silent CPU fallback) | rewrite to a lowered op ([tools §8](neuron_tools_and_debugging.md)) | TorchNeuron |
 | Ported GPU model `nan` in bf16 | `nan` at step 0 in HF's default SDPA attention | `attn_implementation="eager"` — **not** `--auto-cast=none` | XLA |
 | "Fix" bf16 by forcing fp32 | throws away the accelerator's speed | redesign the model for bf16; keep auto-cast on | XLA |
@@ -401,7 +433,8 @@ blocks until queued work finishes; without one, a 4096 matmul "took" 0.1 ms inst
 You can see the same lesson on a laptop. `python examples/debugging/diagnose_common_failures.py
 --only recompile` runs `torch.compile(backend="eager")` on CPU and counts graphs: fixed shapes give 1,
 ragged shapes with `dynamic=False` give 4 (by default Dynamo switches to dynamic shapes after the
-2nd shape, giving 2). These are torch.compile counts, not Neuron compiles.
+2nd shape, giving 2). These are torch.compile counts, not Neuron compiles. On TorchNeuron 2.34,
+`torch.compile` requires `dynamic=False`, so the per-shape count is the one that applies there.
 
 ### Optional: PyTorch/XLA — count compiles in the log
 

@@ -100,7 +100,9 @@ Score it against the architecture (this is the detailed version of the
 
 **A quick litmus test:** can you write the kernel's inner loop with *no data-dependent branches* and
 tiles that fit 128 partitions? If yes, it likely maps. If you keep wanting `if (x[i] > t)` or random
-indexing, the PE/vector/scalar engines will idle — that's the GPSIMD-or-GPU signal.
+indexing, the PE/vector/scalar engines will idle — that's the GPSIMD-or-GPU signal. (NKI 0.8.0, in
+Neuron 2.34, adds dynamic control flow: branch and loop decisions made on the device. This chapter
+hasn't measured what it costs, so keep the litmus test as the starting point.)
 
 **Be honest about the misfits:** irregular sparsity, dynamic shapes, and pointer-heavy algorithms
 map poorly. The systolic array wants regular, dense, statically-tiled work. Forcing a misfit kernel
@@ -110,7 +112,16 @@ onto Trainium is the inverse of "build in the form the hardware wants."
 
 ## 4. How you'd actually build it
 
-The NKI workflow (see the public [NKI docs](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/)
+Neuron 2.34 ships **NKI 0.8.0** as the standalone `nki` package and
+[removed the old `neuronxcc.nki` namespace](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/announcements/neuron2.x/announce-removal-neuronxcc-nki-2-34.html)
+from `neuronx-cc`, so write `import nki`, `import nki.language as nl` and `import nki.isa as nisa`
+(`@nki.jit`, `nl.load` and `nl.store` keep their names). A kernel written for `neuronxcc.nki` may
+need more than new imports: 0.8.0 also removed the custom frontend and `nl.dynamic_range`. AWS's
+[NKI Kernel Migration Guide](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/migration/index.html)
+covers the rest. New in 0.8.0: dynamic control flow ([§3](#does-your-problem-map)) and running
+kernels from plain Python with NumPy inputs. This chapter hasn't tried either.
+
+The NKI workflow (see the public [NKI docs](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/index.html)
 and [nki-samples](https://github.com/aws-neuron/nki-samples)):
 
 1. **Express it in tiles.** Decompose into ≤128-partition tiles; map the contraction dim to the
@@ -124,16 +135,19 @@ and [nki-samples](https://github.com/aws-neuron/nki-samples)):
 5. **Report the win honestly.** Error vs FP64 reference *and* time vs the composed baseline — so the
    accuracy claim is measured, not asserted.
 
-> ⚠️ **Known bug: the NKI trace cache can silently reuse the wrong kernel**
-> ([aws-neuron-sdk#1454](https://github.com/aws-neuron/aws-neuron-sdk/issues/1454), open as of Nov 2026). Two `@nki.jit` kernels made by the same
-> factory function, differing only in a Python constant captured from the enclosing scope, share one
-> trace-cache entry, so the second returns the first one's result. The cache is meant to be off by
-> default, but `import torch_neuronx` sets `NKI_ENABLE_TRACE_CACHE=1`. That was verified with
-> TorchNeuron (`torch-neuronx` 2.14.3); it's unverified for the XLA 2.9 build. **If you build
-> kernels in a factory or close over constants, launch the process with `NKI_ENABLE_TRACE_CACHE=0`**
-> (the workaround the upstream issue reports working; it also names `NKI_DISABLE_TRACE_CACHE=1`), or
-> pass the constants as kernel arguments. Step 3's comparison against a
-> reference catches this; one more reason not to skip it.
+> ⚠️ **The NKI trace cache can silently reuse the wrong kernel**
+> ([aws-neuron-sdk#1454](https://github.com/aws-neuron/aws-neuron-sdk/issues/1454), closed by AWS as
+> working as designed). The cache assumes a kernel is a pure function of its declared arguments. So
+> two `@nki.jit` kernels made by the same factory function, differing only in a Python constant
+> captured from the enclosing scope, share one trace-cache entry, and the second returns the first
+> one's result. `NKI_ENABLE_TRACE_CACHE` defaults to on under `torch_neuronx`: `import torch_neuronx`
+> sets it to 1. We verified that with TorchNeuron (`torch-neuronx` 2.14.3, Neuron 2.33); it's
+> unverified for the XLA 2.9 build. **If you build kernels in a factory or close over constants,
+> pass the values as kernel arguments, or launch the process with `NKI_ENABLE_TRACE_CACHE=0`.** (The
+> upstream issue also names `NKI_DISABLE_TRACE_CACHE=1`.) Two Neuron 2.34 details: the trace cache
+> now reuses an entry only when the NKI version matches, and the default compile cache is per user,
+> `/var/tmp/nki-intermediate-cache-uid<uid>`. Step 3's comparison against a reference catches it;
+> one more reason not to skip it.
 
 > The illustrative kernels under [`advanced/`](../advanced/) show NKI *shape* but are not drop-in
 > runnable. Start from the official nki-samples for working code.

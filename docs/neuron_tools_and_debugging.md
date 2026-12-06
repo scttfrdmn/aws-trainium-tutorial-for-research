@@ -23,7 +23,9 @@ public docs are thin, this chapter says so rather than inventing behavior.
 > the framework (this tutorial hasn't profiled a TorchNeuron run with it yet). The framework-level
 > tools differ: TorchNeuron uses stock PyTorch's `TORCH_LOGS` and `torch._dynamo`
 > counters; PyTorch/XLA has its own profiler and `metrics_report()`. XLA-only material sits under
-> **"Optional: PyTorch/XLA"** labels.
+> **"Optional: PyTorch/XLA"** labels. AWS hasn't supported PyTorch/XLA for training since Neuron
+> 2.30: it still works (validated here on 2.33.38) but gets no fixes, so its tools are for Trn1 and
+> the libraries that still need XLA.
 
 ---
 
@@ -125,11 +127,17 @@ so you can validate numerics before compiling for hardware.
 - ❌ **Does NOT tell you:** real performance, timing, or hardware bottlenecks (CPU timing is
   meaningless here).
 
+The entry point in NKI 0.8.0 (Neuron 2.34) is
+[`nki.simulate`](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/api/generated/nki.simulate.html),
+with `import nki` (Neuron 2.34 removed the old `neuronxcc.nki` namespace). It wraps a kernel and
+returns a callable: `nki.simulate(my_kernel)(a, b)`, NumPy in, NumPy out. AWS marks it
+experimental. It replaces `nki.simulate_kernel`, whose doc page now redirects. The
+[Simulator chapter](main_tutorial_doc.md#simulator) has a fuller snippet.
+
 Workflow: develop + unit-test in simulation (cheap, CI-friendly) → then compile and **profile on
 real hardware** for speed. Simulation answers *"is it correct?"*; only hardware answers *"is it
-fast?"* (Public coverage of the exact simulation entry points is uneven; see the public
-[NKI docs](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/general/nki/) and
-[nki-samples](https://github.com/aws-neuron/nki-samples).)
+fast?"* (See the public [NKI docs](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/nki/index.html)
+and [nki-samples](https://github.com/aws-neuron/nki-samples).)
 
 ---
 
@@ -156,8 +164,17 @@ Measured on a `trn2.3xlarge` (TorchNeuron 2.14.3, Neuron 2.33) with
   shape 1.3 s.
 - The `Compilation Successfully Completed` line **never appears**, so the XLA `grep` count below
   doesn't apply.
-- `NEURON_COMPILE_CACHE_URL` had **no effect** (no files written), so the XLA cache recipes below
-  don't carry over.
+- `NEURON_COMPILE_CACHE_URL` had **no effect** (no NEFFs written there), so the XLA cache recipes
+  below don't carry over. TorchNeuron doesn't read that variable: its NEFF cache is the local
+  directory `TORCH_NEURONX_NEFF_CACHE_DIR` (default `/tmp/neff_cache`), and AWS documents no S3
+  cache for it.
+
+Neuron 2.34 (not yet rerun here) changes a few things worth knowing when you debug. `torch.compile`
+requires `dynamic=False`, so every new shape is a recompile, and `fullgraph=True` can now raise
+`Unsupported` where results differed from eager. An op stalled for 600 s raises a `RuntimeError`
+(the limit is `TORCH_NEURONX_STALL_TIMEOUT`), which a multi-rank run can hit while one rank
+compiles. See [best practices](trainium_development_best_practices.md#what-changed-in-neuron-234)
+for the full list.
 
 **When compilation *fails*, capture artifacts for a bug report** (these env vars are documented in
 public AWS Neuron repos for `neuronx-cc`; this tutorial hasn't checked them under TorchNeuron):
@@ -165,7 +182,8 @@ public AWS Neuron repos for `neuronx-cc`; this tutorial hasn't checked them unde
 export NEURONX_DUMP_TO=./compiler_debug    # dumps IR/logs/artifacts the Neuron team asks for
 ```
 
-> **Optional: PyTorch/XLA (Trn1, and libraries that need it).**
+> **Optional: PyTorch/XLA (Trn1, and libraries that need it).** Not supported by AWS for training
+> since Neuron 2.30 (see the note at the top of this chapter).
 >
 > **Make repeat runs fast — persistent cache:**
 > ```bash
@@ -203,6 +221,7 @@ export NEURONX_DUMP_TO=./compiler_debug    # dumps IR/logs/artifacts the Neuron 
 | **Slow, no error, device underused (XLA)** | `torch_xla.debug.metrics.metrics_report()` | **Any `aten::<op>` counter = that op ran on CPU (a fallback).** See §8. |
 | **`RuntimeError` / `NotImplementedError` on an op (TorchNeuron)** | the error message | The op has no device lowering and CPU fallback is off. Rewrite it; see §8. |
 | **"Stuck" with no progress** | `neuron-top`, recompile count | Almost always recompilation from changing shapes. |
+| **`RuntimeError` after a 600 s stall (TorchNeuron, Neuron 2.34)** | `TORCH_NEURONX_STALL_TIMEOUT`, recompile count | An op stalled past the limit; in a multi-rank run, check whether one rank is still compiling. |
 | **Timings look impossibly fast** | `torch.neuron.synchronize()` (TorchNeuron) / `xm.wait_device_ops()` (XLA) before stopping the clock | You timed the queueing, not the work. |
 | **Device busy / won't launch** | `neuron-ls` | Which PID owns the core; kill the stale process. |
 | **Out of memory / SBUF pressure** | Neuron Explorer memory view | Batch/seq too large; tile/layout pressure. |
