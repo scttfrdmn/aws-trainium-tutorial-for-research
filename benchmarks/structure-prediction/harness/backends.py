@@ -48,6 +48,8 @@ class RunConfig:
     nim: bool = False
     # A labelled secondary run (e.g. "msa2048"); primary rows have no variant.
     variant: str | None = None
+    # opt-in, exact: contact guidance off without contacts or forced templates (tuned rows, #139)
+    skip_null_guidance: bool = False
     # cpu only: intra-op threads per worker and the cores it is pinned to (taskset list)
     threads: int | None = None
     cpu_cores: str | None = None
@@ -75,6 +77,26 @@ class Invocation:
 
 class ConfigError(ValueError):
     """A run configuration the work plan does not allow."""
+
+
+# The null-guidance skip under each backend's flag: the port's own on neuron, the harness hook
+# (harness.null_guidance, installed by harness.entry) on stock Boltz.
+SKIP_NULL_GUIDANCE_FLAG = {
+    "neuron": "BOLTZ_NEURON_SKIP_NULL_GUIDANCE",
+    "gpu": "BOLTZ_FIX_SKIP_NULL_GUIDANCE",
+}
+
+
+def tuning_env(c: RunConfig) -> dict[str, str]:
+    """The opt-in tuning flags this run sets (empty: the port / Boltz as published)."""
+    if not c.skip_null_guidance:
+        return {}
+    if c.backend not in SKIP_NULL_GUIDANCE_FLAG:
+        raise ConfigError(
+            "--skip-null-guidance is for the neuron and gpu backends "
+            "(the CPU oracle and openfold-trt stay stock)"
+        )
+    return {SKIP_NULL_GUIDANCE_FLAG[c.backend]: "1"}
 
 
 def _boltz_args(c: RunConfig) -> list[str]:
@@ -149,6 +171,7 @@ def neuron(c: RunConfig) -> Invocation:
         env["BOLTZ_NEURON_ATOM_GRAPH_BREAK"] = str(c.atom_graph_break)
     if c.max_parallel_samples_cap:
         env["BOLTZ_FIX_MAX_PARALLEL_SAMPLES"] = "1"
+    env.update(tuning_env(c))
     timing = c.out_dir / "timing.json"
     prof_dir = c.out_dir / "neuron-profile"
     return Invocation(
@@ -178,15 +201,16 @@ def gpu(c: RunConfig) -> Invocation:
     timing = c.out_dir / "timing.json"
     prof = c.out_dir / "torch-profile.json"
     args = [*_boltz_args(c), "--accelerator", "gpu", "--devices", "1"]
+    env = {"CUDA_VISIBLE_DEVICES": "0", **tuning_env(c)}
     return Invocation(
         argv=_entry("boltz", timing, args, dump_steps=c.dump_steps),
-        env={"CUDA_VISIBLE_DEVICES": "0"},
+        env=env,
         timing_json=timing,
         predictions_dir=_predictions_dir(c),
         profile_argv=_entry(
             "boltz", c.out_dir / "timing.profiled.json", args, profile=prof
         ),
-        profile_env={"CUDA_VISIBLE_DEVICES": "0"},
+        profile_env=dict(env),
         profile_path=prof,
     )
 
@@ -295,4 +319,5 @@ def build(c: RunConfig) -> Invocation:
         )
     if c.variant is not None and not re.fullmatch(r"[a-z0-9-]+", c.variant):
         raise ConfigError("variant must be a short lowercase label, e.g. msa2048")
+    tuning_env(c)  # refuses a tuning flag the backend does not take
     return BUILDERS[c.backend](c)

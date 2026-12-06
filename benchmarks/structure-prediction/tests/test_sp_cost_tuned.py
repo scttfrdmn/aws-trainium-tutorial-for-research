@@ -1,0 +1,221 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+"""Tuned rows (sp-cost/1.4, #138): tuning flags and the port commit separate platforms."""
+
+import json
+
+import pytest
+from test_sp_profile_cost import TARGETS, write_result
+
+import harness.cost_table as ct
+from harness.schema import COST_COLUMNS, COST_SCHEMA
+
+
+def _patch_manifests(root, env=None, rev=None, **extra):
+    for p in root.rglob("manifest.json"):
+        m = json.loads(p.read_text())
+        if env is not None:
+            m["env"] = env
+        if rev is not None:
+            m["git_commits"] = {"boltz-neuron": rev, "this-repo": "f" * 40}
+        m.update(extra)
+        p.write_text(json.dumps(m))
+
+
+def _trn2(root, env=None, rev="a" * 40, model_s=10.0):
+    for s in (0, 1):
+        write_result(root, "T1", s, model_s=model_s)
+        write_result(root, "T2", s, model_s=model_s, tokens=200)
+    _patch_manifests(root, env=env, rev=rev)
+
+
+def _g7e(root, env=None, model_s=8.0):
+    for s in (0, 1):
+        for tid, tok in (("T1", 100), ("T2", 200)):
+            write_result(root, tid, s, backend="gpu", lnc=None, workers=1, tokens=tok,
+                         model_s=model_s, inst="g7e.2xlarge", od=3.6, spot=2.0)  # fmt: skip
+    _patch_manifests(root, env=env)
+
+
+def _means(rows):
+    return {r["platform"]: r for r in rows if r["target_id"] == "__mean__"}
+
+
+def test_tuning_flags_canonical_and_off_values():
+    env = {
+        "BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1",
+        "BOLTZ_NEURON_FUSED_STEP": " fp32 ",
+        "BOLTZ_NEURON_K24_TILE": "128",
+        "BOLTZ_NEURON_CAST_ONCE": "off",
+        "BOLTZ_NEURON_TRIMUL_LAYOUT": "0",
+        "BOLTZ_FIX_SKIP_NULL_GUIDANCE": "false",
+        # the port's own settings and diagnostics are not tuning
+        "BOLTZ_NEURON_ATOM_GRAPH_BREAK": "1",
+        "BOLTZ_FIX_MAX_PARALLEL_SAMPLES": "1",
+        "BOLTZ_NEURON_PROFILE": "1",
+        "NEURON_RT_VISIBLE_CORES": "0",
+        "NEURON_CC_FLAGS": "--auto-cast none",
+        "TORCH_NEURONX_NEFF_CACHE_DIR": "/c",
+        "BOLTZ_NEURON_FUSED_STEPX": "1",  # an exact name is not a prefix
+    }
+    t = ct.tuning_of(env)
+    assert t == (
+        "BOLTZ_NEURON_FUSED_STEP=fp32 BOLTZ_NEURON_K24_TILE=128 "
+        "BOLTZ_NEURON_SKIP_NULL_GUIDANCE=1"
+    )
+    assert (
+        ct.tuning_label(t) == " tuned[FUSED_STEP=fp32,K24_TILE=128,SKIP_NULL_GUIDANCE]"
+    )
+    assert ct.tuning_of({}) == "" and ct.tuning_label("") == ""
+    # the port's flags never tune a GPU row (the port is not loaded on stock Boltz)
+    gpu_env = {
+        "BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1",
+        "BOLTZ_FIX_SKIP_NULL_GUIDANCE": "1",
+    }
+    assert ct.tuning_of(gpu_env, "gpu") == "BOLTZ_FIX_SKIP_NULL_GUIDANCE=1"
+
+
+def test_tuned_rows_are_separate_labelled_primary_platforms(tmp_path):
+    _trn2(tmp_path / "plain")
+    _trn2(tmp_path / "tuned", model_s=8.0, env={
+        "BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1", "BOLTZ_NEURON_FUSED_STEP": "fp32",
+        "NEURON_LOGICAL_NC_CONFIG": "2"})  # fmt: skip
+    _trn2(tmp_path / "off", env={"BOLTZ_NEURON_CAST_ONCE": "0"})  # off = as published
+    rows = ct.build_rows(tmp_path, TARGETS, {}, {})
+    plain, tuned = (
+        "trn2.3xlarge neuron LNC=2 x4",
+        "trn2.3xlarge neuron LNC=2 x4 tuned[FUSED_STEP=fp32,SKIP_NULL_GUIDANCE]",
+    )
+    assert sorted({r["platform"] for r in rows}) == [plain, tuned]
+    means = _means(rows)
+    assert means[tuned]["dl_s_per_structure"] == pytest.approx(8.0 / 4)  # never merged
+    assert means[tuned]["ran"] is True  # a tuned row is a primary row: it gets a mean
+    t1 = next(r for r in rows if r["platform"] == tuned and r["target_id"] == "T1")
+    assert t1["tuning"] == (
+        "BOLTZ_NEURON_FUSED_STEP=fp32 BOLTZ_NEURON_SKIP_NULL_GUIDANCE=1"
+    )
+    assert t1["port_rev"] == "aaaaaaa" and means[tuned]["tuning"] == t1["tuning"]
+    p1 = next(r for r in rows if r["platform"] == plain and r["target_id"] == "T1")
+    assert p1["tuning"] is None and p1["port_rev"] == "aaaaaaa"
+    # the off-valued run is the same platform as the plain one (one result per seed kept)
+    assert p1["seeds"] == "0,1" and "2 superseded run(s) not used" in p1["note"]
+    assert set(t1) == set(COST_COLUMNS) and t1["schema"] == COST_SCHEMA == "sp-cost/1.4"
+    out = tmp_path / "c.csv"
+    ct.write_csv(rows, out)
+    assert out.read_text().splitlines()[0].endswith(",port_rev,tuning")
+
+
+def test_shared_gpu_tuned_label_and_tuning_from_the_result_env(tmp_path):
+    for s in (0, 1):
+        write_result(tmp_path, "T1", s, backend="gpu", lnc=None, workers=2,
+                     inst="g7e.2xlarge")  # fmt: skip
+    for res in tmp_path.rglob("result.json"):  # set by the harness for the child only
+        d = json.loads(res.read_text())
+        d["env"] = {"CUDA_VISIBLE_DEVICES": "0", "BOLTZ_FIX_SKIP_NULL_GUIDANCE": "1"}
+        res.write_text(json.dumps(d))
+    rows = ct.build_rows(tmp_path, TARGETS, {}, {})
+    assert {r["platform"] for r in rows} == {
+        "g7e.2xlarge gpu x2 (shared GPU) tuned[SKIP_NULL_GUIDANCE]"
+    }
+    assert {r["port_rev"] for r in rows} == {None}  # no port on a GPU row
+
+
+def test_port_commit_separates_rows_and_is_named_only_when_needed(tmp_path):
+    _trn2(tmp_path / "w3", rev="7cf0121" + "0" * 33, model_s=20.0)
+    _trn2(tmp_path / "w9", rev="07d5e7f" + "0" * 33)
+    rows = ct.build_rows(tmp_path, TARGETS, {}, {})
+    means = _means(rows)
+    assert sorted(means) == [
+        "trn2.3xlarge neuron LNC=2 x4 port=07d5e7f",
+        "trn2.3xlarge neuron LNC=2 x4 port=7cf0121",
+    ]
+    assert means["trn2.3xlarge neuron LNC=2 x4 port=07d5e7f"][
+        "dl_s_per_structure"
+    ] == pytest.approx(2.5)
+    # one commit per platform (the usual table): the label is unchanged
+    only = ct.build_rows(tmp_path / "w9", TARGETS, {}, {})
+    assert {r["platform"] for r in only} == {"trn2.3xlarge neuron LNC=2 x4"}
+
+
+def test_gate_matches_tuning(tmp_path):
+    _trn2(tmp_path / "plain")
+    _trn2(tmp_path / "tuned", env={"BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1"})
+    g = {"method": "calibrated/3", "phase_pass": True, "reasons": [], "cap_exceeded": [], "incomplete": [],
+         "acc": {"variant": "", "backend": "neuron", "diffusion_samples": "1", "lnc": "2"}}  # fmt: skip
+    plain, tuned = (
+        "trn2.3xlarge neuron LNC=2 x4",
+        "trn2.3xlarge neuron LNC=2 x4 tuned[SKIP_NULL_GUIDANCE]",
+    )
+    # an untuned gate never labels the tuned row
+    m = _means(ct.build_rows(tmp_path, TARGETS, {}, {}, gates=[g]))
+    assert m[plain]["accuracy_gate"] == "calibrated/3 PASS"
+    assert m[tuned]["accuracy_gate"] is None
+    # a gate naming the tuning covers that row only; the spec forms are equivalent
+    fail = {**g, "phase_pass": False, "reasons": ["incomplete: T2"]}
+    for spec in (
+        {"tuning": ["BOLTZ_NEURON_SKIP_NULL_GUIDANCE=1"]},
+        {"tuning": "BOLTZ_NEURON_SKIP_NULL_GUIDANCE"},
+        {"tuning": {"BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1"}},
+        {"acc": {**g["acc"], "tuning": "BOLTZ_NEURON_SKIP_NULL_GUIDANCE=1"}},
+    ):
+        m = _means(ct.build_rows(tmp_path, TARGETS, {}, {}, gates=[{**fail, **spec}]))
+        assert m[tuned]["accuracy_gate"].startswith("calibrated/3 FAIL: incomplete")
+        assert m[plain]["accuracy_gate"] is None
+    # a different tuning does not match
+    other = {
+        **g,
+        "tuning": ["BOLTZ_NEURON_SKIP_NULL_GUIDANCE=1", "BOLTZ_NEURON_CAST_ONCE=1"],
+    }
+    m = _means(ct.build_rows(tmp_path, TARGETS, {}, {}, gates=[other]))
+    assert m[tuned]["accuracy_gate"] is None and m[plain]["accuracy_gate"] is None
+
+
+def test_comparison_reference_stays_stock_gpu(tmp_path):
+    _g7e(tmp_path / "g")
+    _g7e(tmp_path / "gt", env={"BOLTZ_FIX_SKIP_NULL_GUIDANCE": "1"}, model_s=6.0)
+    _trn2(tmp_path / "t")
+    _trn2(tmp_path / "tt", env={"BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1"}, model_s=8.0)
+    rows = ct.apply_obtainable(ct.build_rows(tmp_path, TARGETS, {}, {}))
+    comp = {c["platform"]: c for c in ct.comparison(rows)}
+    assert {c["reference"] for c in comp.values()} == {"g7e.2xlarge gpu"}
+    assert sorted(comp) == [
+        "g7e.2xlarge gpu tuned[SKIP_NULL_GUIDANCE]",
+        "trn2.3xlarge neuron LNC=2 x4",
+        "trn2.3xlarge neuron LNC=2 x4 tuned[SKIP_NULL_GUIDANCE]",
+    ]
+    assert comp["g7e.2xlarge gpu tuned[SKIP_NULL_GUIDANCE]"][
+        "cost_ratio"
+    ] == pytest.approx(6.0 / 8.0)
+    # tuned against tuned when asked for
+    ref = "g7e.2xlarge gpu tuned[SKIP_NULL_GUIDANCE]"
+    c = next(
+        c
+        for c in ct.comparison(rows, ref)
+        if c["platform"] == "trn2.3xlarge neuron LNC=2 x4 tuned[SKIP_NULL_GUIDANCE]"
+    )
+    assert c["reference"] == ref and c["s_per_structure"] == pytest.approx(2.0)
+
+
+def test_batch_columns_use_directory_runs_with_the_same_tuning(tmp_path):
+    _trn2(tmp_path / "plain")
+    _trn2(tmp_path / "tuned", env={"BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1"})
+    for s in (0, 1):
+        d = tmp_path / "dir" / f"s{s}"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_text(json.dumps({
+            "instance": {"instance_type": "trn2.3xlarge"},
+            "prices": {"on_demand": {"usd_per_hour": 4.0}, "spot": {"usd_per_hour": 1.0}},
+            "env": {"BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1"}}))  # fmt: skip
+        (d / "directory.json").write_text(json.dumps({
+            "backend": "neuron", "lnc": 2, "workers": 4, "diffusion_samples": 1, "seed": s,
+            "atom_graph_break": None, "max_parallel_samples": None, "status": "measured",
+            "group_wall_s": 100.0, "n_targets": 2, "manifest_path": "manifest.json"}))  # fmt: skip
+    stages = [{"instance_type": "trn2.3xlarge", "stages": {}},
+              {"instance_type": "r7a.48xlarge", "stages": {}}]  # fmt: skip
+    msa_cpu = {"host_instance_type": "r7a.48xlarge"}
+    m = _means(ct.build_rows(tmp_path, TARGETS, {}, msa_cpu, stages))
+    assert (
+        m["trn2.3xlarge neuron LNC=2 x4 tuned[SKIP_NULL_GUIDANCE]"]["batch_targets"]
+        == 2
+    )
+    assert m["trn2.3xlarge neuron LNC=2 x4"]["batch_targets"] is None

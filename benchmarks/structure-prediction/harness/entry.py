@@ -19,6 +19,11 @@ boltz-neuron's preamble uses; the wrappers chain, so order does not matter.
 
 `--target boltz_neuron` runs `python -m boltz_neuron` semantics exactly (runpy of the package's
 __main__), so the port's own preamble and defaults apply unchanged.
+
+Opt-in, `--target boltz` only: with BOLTZ_FIX_SKIP_NULL_GUIDANCE=1 the port's exact
+null-guidance skip (`harness.null_guidance`) wraps stock `AtomDiffusion.sample` before the CLI
+runs: the GPU-tuned row (#139). Other targets refuse the flag: the CPU oracle stays stock, and
+boltz-neuron has its own flag (BOLTZ_NEURON_SKIP_NULL_GUIDANCE).
 """
 
 from __future__ import annotations
@@ -360,6 +365,28 @@ def _set_threads() -> None:
         torch.set_num_threads(int(raw))
 
 
+def install_tuning(target: str) -> list[str]:
+    """Install the opt-in harness tuning hooks the environment asks for; return their summaries.
+
+    Called after `install()` and before the target CLI. Nothing is installed unless a flag is
+    set, so an unflagged run is stock Boltz.
+    """
+    from harness import null_guidance
+
+    if not null_guidance.enabled():
+        return []
+    if target != "boltz":
+        raise SystemExit(
+            f"{null_guidance.FLAG} is the harness hook for stock Boltz (--target boltz); "
+            "the CPU oracle stays stock, and boltz-neuron has its own "
+            "BOLTZ_NEURON_SKIP_NULL_GUIDANCE"
+        )
+    done = [null_guidance.install()]
+    for line in done:
+        print(f"[harness] {line}", flush=True)
+    return done
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse wrapper arguments, install the hooks and hand off to the target CLI."""
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -400,6 +427,7 @@ def main(argv: list[str] | None = None) -> None:
         dtype_audit=ns.dtype_audit,
         dump=StepDump(ns.dump_steps) if ns.dump_steps else None,
     )
+    install_tuning(ns.target)
 
     def _run() -> None:
         if ns.target == "boltz_neuron":
