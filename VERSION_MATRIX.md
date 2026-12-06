@@ -296,8 +296,9 @@ run, not from a static table here.
 
 Recommended OS baseline matches the current Neuron DLAMI: **Ubuntu 24.04** (the 2.34 multi-framework
 DLAMI is also published on Ubuntu 26.04), or Amazon Linux 2023, with Python 3.10–3.13 (TorchNeuron
-2.34: 3.12–3.14). Standalone TorchNeuron wheels support Ubuntu 26.04 only; on the Ubuntu 24.04
-multi-framework DLAMI, use its bundled TorchNeuron venv.
+2.34: 3.12–3.14). As of 2.34 the standalone TorchNeuron wheels install on Ubuntu 22.04, 24.04 and
+26.04 (2.33's were 26.04 only), though Neuron no longer publishes Ubuntu 22.04 DLAMIs or containers.
+On a multi-framework DLAMI, use its bundled TorchNeuron venv.
 
 ## 📦 Installation Requirements
 
@@ -335,7 +336,7 @@ Valid AWS credentials with Neuron permissions
 source /opt/aws_neuronx_venv_torch_neuronx_2_14_3_1/bin/activate
 
 # Custom environment: install the Neuron driver/runtime first (per the TorchNeuron quickstart);
-# standalone wheels support Ubuntu 26.04 only. The CPU torch index keeps pip from pulling CUDA wheels.
+# 2.34 wheels install on Ubuntu 22.04/24.04/26.04. The CPU torch index avoids pulling CUDA wheels.
 python -m pip install --upgrade pip
 pip install "torch-neuronx==2.14.*" "neuronx-cc==2.*" nki \
     --extra-index-url https://pip.repos.neuron.amazonaws.com \

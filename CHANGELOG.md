@@ -10,6 +10,39 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Changed (Neuron SDK 2.34.0 refresh: docs, #147)
+- **The docs now target Neuron 2.34.0 (2026-11-30).** Component versions follow the 2.34 release
+  notes:
+  - TorchNeuron 2.14.3.1 / 2.13.3.1, still public beta.
+  - neuronx-cc 2.29.16866.0, NKI 0.8.0, runtime 2.36.8.
+  - vLLM Neuron 0.32.0.1.3.0, now GA.
+  - The unchanged XLA build, torch-neuronx 2.9.0.2.15.32035.
+
+  Measured results stay labelled Neuron 2.33.38; the 2.34 rerun is pending.
+- **XLA is labelled unsupported for training.** AWS stopped supporting PyTorch/XLA for training on
+  Trainium in Neuron 2.30, and the docs hadn't said so. Every XLA training path now carries
+  "unsupported by AWS since 2.30; still works (validated on 2.33.38), no fixes". Trn1 has no
+  AWS-supported training path on current Neuron. Inf2/Trn1 XLA inference has been in maintenance
+  mode since 2.31.
+- **Statements about 2.34 are now past tense.**
+  - XLA inference and NxD Inference ended on Trn2/Trn3 in 2.34.
+  - vLLM Neuron is GA for LLMs, but its pooling support is `embed` only, so it can't serve the
+    tutorial's BERT token classifier. The Trn2 path is TorchNeuron eager or `torch.compile` (#25).
+- **TorchNeuron 2.34 notes:**
+  - Its NEFF cache is the local `TORCH_NEURONX_NEFF_CACHE_DIR`, not `NEURON_COMPILE_CACHE_URL`,
+    which explains the earlier "no effect" result.
+  - Dynamic NKI kernels are on by default; `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` restores the
+    old behaviour.
+  - A stalled op now raises after 600 s.
+  - Random streams changed, so seeded results aren't bit-comparable with 2.33.
+  - `torch.compile` needs `dynamic=False`.
+  - The 2.34 wheels install on Ubuntu 22.04, 24.04 and 26.04.
+- **NKI 0.8.0:**
+  - Snippets use `import nki` / `nki.language` (`neuronxcc.nki` was removed) and `nki.simulate`.
+  - aws-neuron-sdk#1454 was closed as working as designed, so its workaround is now standing
+    guidance.
+- **Venv paths** are written as `/opt/aws_neuronx_venv_torch_neuronx_*` (`_2_14_3_1` on 2.34).
+
 ### Changed (Neuron SDK 2.34.0 refresh: code and config, #147)
 - **TorchNeuron venv names are globbed.** The 2.34 multi-framework DLAMI renamed
   `/opt/aws_neuronx_venv_torch_neuronx_2_14_0` to `…_2_14_3_1`. `scripts/ephemeral_instance.py`
