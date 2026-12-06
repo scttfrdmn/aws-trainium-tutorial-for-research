@@ -42,7 +42,7 @@ those four adjectives mean:
 | Your workload is mostly… | Fit | Why |
 |---|---|---|
 | **Transformer training / fine-tuning** (LLM, BERT-family, ViT) | ✅ Strong | Dense matmul + attention; static shapes; the mainstream Neuron path. |
-| **Large-batch / high-throughput inference** | ✅ Strong | Throughput-oriented; vLLM Neuron targets this (NxD Inference APIs end on Trn2/Trn3 in Neuron 2.34). |
+| **Large-batch / high-throughput inference** | ✅ Strong | Throughput-oriented. For LLMs, vLLM Neuron (GA in Neuron 2.34) is AWS's recommended path on Trn2/Trn3; it can't serve classifiers (pooling is `embed` only), so other models go through TorchNeuron. The NxD Inference APIs and PyTorch/XLA inference ended on Trn2/Trn3 in 2.34. |
 | **CNN / dense vision** training | ✅ Runs / 🟡 utilization | It runs cleanly (static shapes, bf16), but a *small* CNN under-fills the 128×128 array. We [measured a ViT's TFLOP/s against a CNN's](../examples/use_cases/cv_utilization_spike.md): 4.6× on `trn1.2xlarge` (PyTorch/XLA), and 2.33× on `trn2.3xlarge` with TorchNeuron `torch.compile`. Eager TorchNeuron gave 0.80×, so measure utilization on compiled code. Wider/ViT-shaped vision uses the chip far better. |
 | **Classic dense ML** (MLPs, matrix factorization, big linear algebra) | ✅ Good | Matmul-heavy, regular. |
 | **Scientific compute that's matmul/FFT-heavy with regular tiling** | 🟡 Promising | Possible via NKI; see the novel-kernels chapter — but expect real kernel work. |
@@ -78,13 +78,13 @@ Score your workload. The more "yes", the better the fit (details + the *why* in
 | If you're doing… | Start with | Then |
 |---|---|---|
 | **Any first run / NLP fine-tune** | [Biomedical NER](../examples/use_cases/biomedical_ner.py) (validated) | best-practices → tools & debugging |
-| **An LLM fine-tune (LoRA*)** | [Qwen3 LoRA fine-tune](../examples/use_cases/qwen3_lora_finetune.py) (optimum-neuron; PyTorch/XLA only) | best-practices + sizing for your instance |
-| **Train then serve** | [Trainium → Inferentia pipeline](../examples/complete_workflow/) (illustrative template; PyTorch/XLA, for Inf2 serving) | [Inferentia vs Trn2 decision guide](../VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference) |
+| **An LLM fine-tune (LoRA*)** | [Qwen3 LoRA fine-tune](../examples/use_cases/qwen3_lora_finetune.py) (optimum-neuron; PyTorch/XLA only, which AWS no longer supports for training) | best-practices + sizing for your instance |
+| **Train then serve** | [Trainium → Inferentia pipeline](../examples/complete_workflow/) (illustrative template; PyTorch/XLA, for Inf2 serving: AWS no longer supports XLA training, and XLA inference on Inf2 is in maintenance mode) | [Inferentia vs Trn2 decision guide](../VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference) |
 | **Satellite / image classification (CNN)** | [Satellite land-cover](../examples/use_cases/satellite_landcover.py) | keep tiles fixed-size → then the [utilization spike](../examples/use_cases/cv_utilization_spike.py) |
 | **"Is my model the *shape* the hardware wants?"** | [CV utilization spike](../examples/use_cases/cv_utilization_spike.py) (measures achieved TFLOP/s) | profiler MFU in [tools & debugging](neuron_tools_and_debugging.md) |
 | **Quant finance / time series** | a *sequence model* over your series — adapt the [NER example](../examples/use_cases/biomedical_ner.py) (swap dataset + head) | static-shape + bf16 review (Monte-Carlo / tick-event sims stay on CPU — see domain notes below) |
 | **A custom kernel / new operator** | [Novel kernels on Trainium](novel_kernels_on_trainium.md) | NKI simulation → hardware |
-| **Multi-NeuronCore / bigger models** | [Distributed training](../examples/distributed/) (torchrun: data-parallel, native DDP on TorchNeuron; tensor-parallel, PyTorch/XLA only) | the [tensor-parallel full fine-tune](../examples/distributed/tensor_parallel_full_finetune.py) (why full FT needs more than 2 cores) → [Qwen3 LoRA](../examples/use_cases/qwen3_lora_finetune.py) |
+| **Multi-NeuronCore / bigger models** | [Distributed training](../examples/distributed/) (torchrun: data-parallel, native DDP on TorchNeuron; tensor-parallel, PyTorch/XLA only, which AWS no longer supports for training) | the [tensor-parallel full fine-tune](../examples/distributed/tensor_parallel_full_finetune.py) (why full FT needs more than 2 cores) → [Qwen3 LoRA](../examples/use_cases/qwen3_lora_finetune.py) |
 | **"It's slow / it `nan`s / it won't compile"** | [Neuron tools & debugging](neuron_tools_and_debugging.md) | the symptom→tool table |
 | **Using Claude Code / Kiro; want an AI accelerator** | [Agentic Neuron development side-quest](agentic_development_sidequest.md) | AWS's official NKI / autoport / profiling agents |
 
@@ -119,6 +119,8 @@ swap in a small slice of *your* data and *your* model, and run the CPU smoke pat
 (`NER_SMOKE=1 …`). If it adapts cleanly with static shapes, you're likely a good fit — validate on
 real hardware next. Start on `trn2.3xlarge` in an EC2 Capacity Block (the default TorchNeuron path), or
 on `trn1.2xlarge` on spot, the cheaper PyTorch/XLA option; see [Using Trn2](quick-start.md#using-trn2).
+AWS no longer supports PyTorch/XLA for training (since Neuron 2.30), so Trn1 has no AWS-supported
+training path on current Neuron: it still works, but gets no fixes.
 If you find yourself fighting dynamic shapes or control flow at every turn, that's your answer too.
 
 ---

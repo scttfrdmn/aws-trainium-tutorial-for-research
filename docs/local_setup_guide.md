@@ -196,7 +196,8 @@ The virtual environment is handled by uv in the common setup step below (`uv ven
    > (Oct 2026), `trn2.3xlarge`, the default instance, was offered only in `ap-southeast-4` and
    > `sa-east-1`, `trn2.48xlarge` only in `us-east-2`, and `us-east-1` offered no Trn2. For Trn2, use
    > the region of your EC2 Capacity Block (see [Using Trn2](quick-start.md#using-trn2)). For the
-   > cheaper `trn1.2xlarge` (PyTorch/XLA), this tutorial's commands use `us-east-2`.
+   > cheaper `trn1.2xlarge` (PyTorch/XLA, which AWS no longer supports for training since Neuron
+   > 2.30), this tutorial's commands use `us-east-2`.
 
 2. **Verify AWS access**:
    ```bash
@@ -371,5 +372,5 @@ After completing this setup:
 
 ---
 
-*Last updated: 2026-11-29 (targets Neuron SDK 2.33; TorchNeuron by default, PyTorch/XLA optional)*
+*Last updated: 2026-12-06 (targets Neuron SDK 2.34; TorchNeuron by default, PyTorch/XLA optional and unsupported by AWS for training since 2.30)*
 *Tested on: macOS 14, Windows 11, Ubuntu 22.04*
