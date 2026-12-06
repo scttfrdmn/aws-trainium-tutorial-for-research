@@ -24,11 +24,14 @@ It runs three ways:
     `torch._dynamo.explain`). These are torch.compile analogues of the XLA mechanisms — related
     lessons, not the identical machinery.
   * **On Trainium, the default path (`--device neuron`):** TorchNeuron, AWS's native PyTorch
-    backend (Trn2/Trn3; public beta as of Neuron 2.33). Uses the native `"neuron"` device and
+    backend (Trn2/Trn3; still public beta in Neuron 2.34). Uses the native `"neuron"` device and
     `torch.compile(backend="neuron")` when TorchNeuron is installed, else falls back to CPU with a
-    warning. Not hardware-verified by this walkthrough.
-  * **On Trainium, optional (`--device xla`):** PyTorch/XLA (the only option on Trn1) counts real
-    Neuron compilations and reads real `aten::` fallback counters.
+    warning. Not hardware-verified by this walkthrough. On Neuron 2.34 TorchNeuron's
+    `torch.compile` requires `dynamic=False`, so the per-shape (`dynamic=False`) count is the one
+    to expect there.
+  * **On Trainium, optional (`--device xla`):** PyTorch/XLA (the only option on Trn1; unsupported
+    by AWS for training since Neuron 2.30, still working without fixes) counts real Neuron
+    compilations and reads real `aten::` fallback counters.
 
 Run:
     python examples/debugging/diagnose_common_failures.py                  # CPU walkthrough

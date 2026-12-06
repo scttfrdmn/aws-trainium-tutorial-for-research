@@ -11,11 +11,15 @@ Every single-device example defaults to `device="auto"`: **TorchNeuron** (AWS's 
 backend) if it's available, else **PyTorch/XLA**, else CPU. It prints one line saying which, e.g.
 `[device] device=auto -> neuron`, and each `run()` returns `"backend"` (what actually ran).
 
-- **TorchNeuron is the default path.** It runs on **Trn2/Trn3 only** and is AWS **public beta** as of
-  Neuron SDK 2.33. On a Trn2 instance, activate the DLAMI's TorchNeuron venv and run the scripts as-is.
+- **TorchNeuron is the default path.** It runs on **Trn2/Trn3 only** and is still AWS **public beta**
+  in Neuron SDK 2.34 (torch-neuronx 2.14.3.1 / 2.13.3.1). On a Trn2 instance, activate the DLAMI's
+  TorchNeuron venv (`/opt/aws_neuronx_venv_torch_neuronx_*`, `_2_14_3_1` on 2.34) and run the
+  scripts as-is.
 - **PyTorch/XLA is optional.** It's the only path on Trn1, and the stack optimum-neuron needs, so the
-  [Qwen3 LoRA](qwen3_lora_finetune.md) and tensor-parallel examples are **XLA-only**. To take the XLA
-  path on a box that has both, set the example's device variable to `xla`.
+  [Qwen3 LoRA](qwen3_lora_finetune.md) and tensor-parallel examples are **XLA-only**. AWS hasn't
+  supported PyTorch/XLA for training on Trainium since Neuron 2.30, so Trn1 has no AWS-supported
+  training path on current Neuron. It still works (validated on 2.33.38) but gets no fixes. To take
+  the XLA path on a box that has both, set the example's device variable to `xla`.
 
 | Example | Device override | `torch.compile` on TorchNeuron |
 |---|---|---|
@@ -38,6 +42,7 @@ the two stacks.
 
 Work through these roughly in order — each builds on the concepts of the last. Statuses come from
 [`VALIDATED.md`](../../VALIDATED.md): TorchNeuron runs on `trn2.3xlarge` first, PyTorch/XLA runs second.
+The TorchNeuron results are from Neuron 2.33.38; the 2.34 re-run is pending.
 
 | # | Example | Domain | Teaches | Status |
 |---|---|---|---|---|
@@ -103,8 +108,9 @@ snippets — read, don't run blindly).
   [Using Trn2](../../docs/quick-start.md#using-trn2)).
 - **Real data:** prefer real public datasets (RODA, Hugging Face) over synthetic.
 - **Trainium-native:** static shapes and bf16-stable models on both backends. On TorchNeuron, keep
-  shapes fixed inside `torch.compile` regions (and remember eager mode compiles each op per new
-  shape); on PyTorch/XLA, `xm.mark_step()` cuts the graph. See the
+  shapes fixed inside `torch.compile` regions: on Neuron 2.34 it requires `dynamic=False`, so each
+  new shape recompiles; pad or bucket variable lengths. Eager mode also compiles each op per new
+  shape. On PyTorch/XLA, `xm.mark_step()` cuts the graph. See the
   [Trainium development best practices](../../docs/trainium_development_best_practices.md).
 
 ## ✅ Validation

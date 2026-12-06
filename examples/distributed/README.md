@@ -26,7 +26,7 @@ path:
 | `DDP_DEVICE` | Path | Process-group backend |
 |---|---|---|
 | `auto` (default) | native DDP on TorchNeuron if it's available, else PyTorch/XLA DDP, else native DDP on CPU. Rank 0 prints `[device] device=auto -> <backend>` | as for the path it picks |
-| `neuron` | native PyTorch DDP on TorchNeuron (Trn2/Trn3; AWS public beta as of Neuron 2.33) | `neuron` (override with `DDP_PG_BACKEND`) |
+| `neuron` | native PyTorch DDP on TorchNeuron (Trn2/Trn3; still AWS public beta in Neuron 2.34) | `neuron` (override with `DDP_PG_BACKEND`) |
 | `xla` | PyTorch/XLA DDP (Trn1, Trn2) | always `xla` |
 | `cpu` | native DDP on CPU — a laptop proof of the code path | `gloo` (override with `DDP_PG_BACKEND`) |
 
@@ -68,18 +68,26 @@ This is plain PyTorch distributed, with Trainium as the `"neuron"` device:
 | **Replicas in sync** | each rank prints a parameter checksum after training; matching checksums mean the all-reduce kept the replicas identical |
 | **Checkpointing** | rank 0 only: a CPU copy of the `state_dict` → `torch.save` |
 
-**Verified on a `trn2.3xlarge`** (Neuron 2.33, TorchNeuron, manual torchrun launch):
-backend `neuron`, **eval_f1 0.833**, **117 samples/s**, replicas in sync. The process-group backend
-name came from a facts probe on the same instance type (`validation/torchneuron_facts.py`): `neuron`
-is available, a 2-rank `all_reduce` on `neuron` tensors returned the right result, and `gloo` and
-`nccl` failed. The `NEURON_RT_VISIBLE_CORES` variant of per-process device selection hasn't been
+**Verified on a `trn2.3xlarge`** (Neuron 2.33, TorchNeuron, manual torchrun launch; 2.34 re-run
+pending): backend `neuron`, **eval_f1 0.833**, **117 samples/s**, replicas in sync. The
+process-group backend name came from a facts probe on the same instance type
+(`validation/torchneuron_facts.py`): `neuron` is available, a 2-rank `all_reduce` on `neuron`
+tensors returned the right result, and `gloo` and `nccl` failed. The `NEURON_RT_VISIBLE_CORES` variant of per-process device selection hasn't been
 checked separately.
+
+**Stall timeout (Neuron 2.34).** TorchNeuron 2.34 adds a 600 s stall timeout, set by
+`TORCH_NEURONX_STALL_TIMEOUT`. In DDP one rank can sit compiling while the others wait for it, so a
+cold first step that compiles for longer than that may trip the timeout. If it does, raise the
+timeout rather than treating it as a hang. This example hasn't been run on 2.34 yet.
 
 On a laptop, the `DDP_DEVICE=cpu` command above runs the same native code over gloo. The ranks see
 different data shards, so matching checksums show the gradient all-reduce worked; rank 0 then
 reports `eval_f1`.
 
 ## Optional: PyTorch/XLA DDP
+
+> **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
+> 2.33) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 `DDP_DEVICE=xla` (or `auto` in an XLA venv, e.g. on Trn1) runs PyTorch/XLA's distributed data
 parallel, the launcher AWS documents for torch-neuronx/XLA training:
@@ -122,7 +130,9 @@ repeated on TorchNeuron.
 > the first-step compile alone). Comparing cold wall-clocks would measure the compiler, not the
 > cores. With the [S3 compile cache](../../docs/trainium_development_best_practices.md) warm, the
 > single-core run drops from **844 s → 36 s**. Always benchmark the second run. (The S3 cache is an
-> XLA lesson: `NEURON_COMPILE_CACHE_URL` had no effect on TorchNeuron in our measurements.)
+> XLA lesson. `NEURON_COMPILE_CACHE_URL` had no effect on TorchNeuron in our measurements because
+> TorchNeuron ignores it; its NEFF cache is the local directory `TORCH_NEURONX_NEFF_CACHE_DIR`,
+> default `/tmp/neff_cache`.)
 
 ### ✅ Hardware-validated (PyTorch/XLA)
 
@@ -161,8 +171,10 @@ One API fix was needed and made along the way: torch-xla 2.x replaced
 
 > **XLA-only.** Like the [Qwen3 LoRA example](../use_cases/qwen3_lora_finetune.md), this uses
 > optimum-neuron, which runs on **PyTorch/XLA**, not TorchNeuron. It needs an XLA venv (on Trn2, the
-> separate optimum-neuron venv described in the Qwen3 example); in the TorchNeuron venv it prints the
-> launch commands and exits.
+> separate optimum-neuron venv described in the Qwen3 example, pinned to torch-neuronx 2.8); in the
+> TorchNeuron venv it prints the launch commands and exits. Its training runs on a stack AWS no
+> longer supports (PyTorch/XLA training, since Neuron 2.30): the runs below worked, but the stack
+> gets no fixes.
 
 > **Assumed knowledge:** you've run the data-parallel example above and the
 > [Qwen3 LoRA fine-tune](../use_cases/qwen3_lora_finetune.py).

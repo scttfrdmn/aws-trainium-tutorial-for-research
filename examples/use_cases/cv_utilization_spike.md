@@ -51,7 +51,8 @@ CV_SMOKE=1 python examples/use_cases/cv_utilization_spike.py
 
 ### TorchNeuron (default path)
 
-**trn2.3xlarge**, single process, Neuron 2.33.38 / torch-neuronx 2.14.3, batch=64:
+**trn2.3xlarge**, single process, Neuron 2.33.38 / torch-neuronx 2.14.3, batch=64 (2.34 re-run
+pending):
 
 | Mode | ViT/CNN achieved TFLOP/s | Gate (≥ 2.0) | Harness wall-clock |
 |---|---:|---|---:|
@@ -63,6 +64,9 @@ and TFLOP/s of these runs aren't in [`/VALIDATED.md`](../../VALIDATED.md), so on
 
 ### Optional: PyTorch/XLA
 
+> **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
+> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
+
 **trn1.2xlarge**, 1 NeuronCore, Neuron 2.30 (`neuronx-cc 2.25.3371`, torch 2.9.1), batch=64:
 
 | Model | Params | FWD FLOPs | Step time | **Achieved TFLOP/s** |
@@ -72,7 +76,9 @@ and TFLOP/s of these runs aren't in [`/VALIDATED.md`](../../VALIDATED.md), so on
 
 **→ The ViT achieves 5.1× the CNN's TFLOP/s on the same chip.** (Re-validated on Neuron 2.33.38 on
 `trn1.2xlarge`: 4.65×. On `trn2.3xlarge` the XLA run fails: `neuronx-cc 2.28` segfaults compiling one
-of its graphs for Trn2, issue #23.)
+of its graphs for Trn2. That's issue #23, filed upstream as
+[aws-neuron-sdk#1444](https://github.com/aws-neuron/aws-neuron-sdk/issues/1444); both are still
+open, and the run hasn't been retried on Neuron 2.34.)
 
 Look closer at the XLA run — it's even sharper than a 5× headline:
 
@@ -99,8 +105,10 @@ example clears the first; this spike shows what clearing the second looks like �
 ## A note on the compile tax (and how to stop paying it)
 
 On TorchNeuron the compiled run above took 230 s end to end, compiles included.
-`NEURON_COMPILE_CACHE_URL` had **no effect** on TorchNeuron in our measurements (no files written),
-so the S3-cache advice in the rest of this section is for the XLA path.
+`NEURON_COMPILE_CACHE_URL` had **no effect** on TorchNeuron in our measurements (no files written)
+because TorchNeuron ignores it. Its NEFF cache is the local directory `TORCH_NEURONX_NEFF_CACHE_DIR`
+(default `/tmp/neff_cache`), with no S3 option; the harness's `--cache-url` sets it to a local path
+on `--backend neuron`. The S3-cache advice in the rest of this section is for the XLA path.
 
 ### Optional: PyTorch/XLA
 

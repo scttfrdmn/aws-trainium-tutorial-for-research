@@ -25,7 +25,9 @@ Native PyTorch DDP (``neuron``, the default path on Trn2/Trn3; and ``cpu``):
 and ``nccl`` fail there), ``"gloo"`` on CPU -- then ``torch.nn.parallel.DistributedDataParallel``
 (gradient all-reduce happens in ``backward``), plain ``optimizer.step()``, ``dist.barrier()``.
 Verified on trn2.3xlarge / Neuron 2.33 (TorchNeuron, AWS's native backend, public beta): eval_f1
-0.833 with replicas in sync.
+0.833 with replicas in sync; 2.34 re-run pending. TorchNeuron 2.34 adds a 600 s stall timeout
+(``TORCH_NEURONX_STALL_TIMEOUT``): if one rank's cold compile keeps the others waiting longer than
+that, raise it.
 
     # TorchNeuron (Trn2/Trn3) -- what `auto` picks there:
     torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
@@ -34,7 +36,8 @@ Verified on trn2.3xlarge / Neuron 2.33 (TorchNeuron, AWS's native backend, publi
     DDP_DEVICE=cpu DDP_PG_BACKEND=gloo DDP_SMOKE=1 \\
         torchrun --nproc_per_node=2 examples/distributed/data_parallel_ner.py
 
-PyTorch/XLA DDP (``xla``; optional, and the only option on Trn1). Key pieces vs. single-core:
+PyTorch/XLA DDP (``xla``; optional, and the only option on Trn1; unsupported by AWS for training
+since Neuron 2.30, still working without fixes). Key pieces vs. single-core:
   * `torch.distributed.init_process_group(backend="xla")` — the Neuron/XLA collective backend.
   * `DistributedSampler` — each core sees a disjoint shard of the data (with drop_last for fixed shapes).
   * `xm.optimizer_step(optimizer)` — applies grads AND all-reduces them across cores in one call.
@@ -114,7 +117,8 @@ class DDPConfig:
 
 
 # Default process-group backend per native-DDP device. "neuron" is TorchNeuron's collective backend
-# (verified on trn2.3xlarge / Neuron 2.33; gloo and nccl fail there). DDP_PG_BACKEND overrides.
+# (verified on trn2.3xlarge / Neuron 2.33, 2.34 re-run pending; gloo and nccl fail there).
+# DDP_PG_BACKEND overrides.
 DEFAULT_PG_BACKENDS = {"neuron": "neuron", "cpu": "gloo"}
 
 

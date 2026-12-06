@@ -3,13 +3,14 @@
 Two ways to run PyTorch on Trainium are supported:
 
 * ``device="neuron"`` -- **the default path**: TorchNeuron (torch-neuronx 2.13+), AWS's native
-  PyTorch backend (public beta as of Neuron 2.33), Trn2/Trn3 only. Trainium is an ordinary eager
+  PyTorch backend (still public beta in Neuron 2.34), Trn2/Trn3 only. Trainium is an ordinary eager
   device named ``"neuron"``; optionally wrap the model in ``torch.compile(backend="neuron")``, and
   get bf16 from ``torch.autocast``.
 * ``device="xla"`` -- **optional**: PyTorch/XLA (``torch_xla``, torch-neuronx 2.9), the only option
-  on Trn1 and what libraries such as optimum-neuron need. Tensors live on ``xm.xla_device()``, the
-  optimizer steps through ``xm.optimizer_step`` and ``xm.mark_step`` cuts the lazy graph, and
-  ``MpDeviceLoader`` feeds batches.
+  on Trn1 and what libraries such as optimum-neuron need. AWS hasn't supported it for training since
+  Neuron 2.30; it still works (validated on 2.33.38) but gets no fixes. Tensors live on
+  ``xm.xla_device()``, the optimizer steps through ``xm.optimizer_step`` and ``xm.mark_step`` cuts
+  the lazy graph, and ``MpDeviceLoader`` feeds batches.
 
 ``device="auto"`` (every example's default) picks TorchNeuron if it is available, else PyTorch/XLA,
 else CPU, and prints one line saying which. ``"cpu"``/``"cuda"`` also work (laptop smoke tests).

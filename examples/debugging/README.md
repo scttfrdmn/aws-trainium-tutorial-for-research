@@ -20,11 +20,12 @@ of falling back silently); the table below gives the diagnosis on each backend.
 # CPU walkthrough (the default; free; every demo runs with stock PyTorch):
 python examples/debugging/diagnose_common_failures.py
 
-# On Trainium via TorchNeuron (the tutorial's default hardware path; Trn2/Trn3, AWS public beta as
-# of Neuron 2.33) — torch.compile(backend="neuron"); falls back to CPU with a warning if absent:
+# On Trainium via TorchNeuron (the tutorial's default hardware path; Trn2/Trn3, still AWS public
+# beta in Neuron 2.34) — torch.compile(backend="neuron"); falls back to CPU with a warning if absent:
 python examples/debugging/diagnose_common_failures.py --device neuron
 
-# Optional: on Trainium via PyTorch/XLA (e.g. Trn1) — real compile counts + aten:: counters:
+# Optional: on Trainium via PyTorch/XLA (e.g. Trn1; unsupported by AWS for training since Neuron
+# 2.30, still works without fixes) — real compile counts + aten:: counters:
 python examples/debugging/diagnose_common_failures.py --device xla
 
 # Just one demo:
@@ -43,8 +44,8 @@ python examples/debugging/diagnose_common_failures.py --only fallback
 
 The TorchNeuron behaviors in that column (the `nan` not reproducing, per-op compiles, the missing
 compile line, unlowerable ops raising) come from a facts probe on a `trn2.3xlarge` (TorchNeuron
-2.14.3, Neuron 2.33; `python -m validation.torchneuron_facts`), not from this walkthrough. The
-`TORCH_LOGS` and Dynamo tools are stock `torch.compile`. See
+2.14.3, Neuron 2.33; 2.34 re-run pending; `python -m validation.torchneuron_facts`), not from this
+walkthrough. The `TORCH_LOGS` and Dynamo tools are stock `torch.compile`. See
 [tools & debugging](../../docs/neuron_tools_and_debugging.md).
 
 **About the CPU column.** Those counts were measured with CPU PyTorch 2.14. They use the same
@@ -54,7 +55,8 @@ compile line, unlowerable ops raising) come from a facts probe on a `trn2.3xlarg
 - **Recompiles.** By default Dynamo recompiles once on the 2nd distinct shape and then marks the
   dimension dynamic ("automatic dynamic shapes"), so ragged gives 2 graphs, not 4.
   `dynamic=False` gives one graph per shape, which is closer to PyTorch/XLA on Neuron (a new static
-  graph for every new shape). Live signal: `TORCH_LOGS=recompiles`.
+  graph for every new shape). It's also what to expect from TorchNeuron on Neuron 2.34, whose
+  `torch.compile` requires `dynamic=False`. Live signal: `TORCH_LOGS=recompiles`.
 - **Fallback vs graph break.** XLA runs an op it can't lower on the host and records an `aten::`
   counter. Dynamo instead *breaks the graph* at a data-dependent op and runs that part eagerly.
   It's the same lesson (data-dependent shapes and host reads split the compiled region), but a
