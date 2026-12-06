@@ -1,0 +1,59 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# g7e.2xlarge campaign (#134): a stock drift check against the published g7e rows, then GPU-tuned
+# rows with harness.run's --skip-null-guidance (the GPU counterpart of the port's null-guidance
+# skip; the flag is being added to harness.run in parallel). Launched with
+#   lagotto watch "g7e.2xlarge" --action spawn --until-landed --spawn-config infra/campaign/spawn/g7e.yaml
+#
+#   python -m harness.campaign run infra/campaign/blocks/example-g7e.yaml --dry-run -v
+campaign: g7e-tuned
+platform: gpu
+role: g7e
+mode: exclusive
+deadline: ${SP_DEADLINE}             # the instance TTL end
+margin_min: 30
+kill_margin_min: 10
+work: ${SP_WORK:-/home/ubuntu/sp-campaign}
+s3_prefix: ${SP_S3_PREFIX}
+msa_prefix: ${SP_MSA_PREFIX}
+region: ${SP_REGION}
+completion_file: ${SP_COMPLETION_FILE:-/var/tmp/sp-campaign.done}
+
+defaults:
+  backend: gpu
+  seeds: [0]
+  ds: [1]
+  retries: 1
+  timeout_s: 3600
+
+x-casp14: &casp14
+  [T1031, T1033, T1064, T1029, T1040, T1049, T1043, T1039, T1027, T1038, T1090, T1074, T1047s1,
+   T1041, T1042, T1070, T1037, T1096, T1094, T1061]
+
+stages:
+  - name: bootstrap
+    kind: bootstrap
+    budget_s: 1800
+    timeout_s: 1800
+    run:
+      - "{py} -c 'import torch, boltz; print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))'"
+
+  # Stock Boltz-2 + cuEquivariance on 2 targets vs the published g7e warm model_s; > 10 % drift
+  # stops the campaign (the tuned rows would not be comparable).
+  - name: drift_check
+    kind: warmbatch
+    groups: [[T1041, T1037]]
+    budget_s: 1200
+    on_fail: stop
+    check: "{py} -m harness.campaign compare --results {out} --tol 0.10 --expect T1041=<G7E_T1041_MODEL_S> T1037=<G7E_T1037_MODEL_S>"
+
+  # GPU-tuned rows: one worker, all 20 CASP14 targets in one process, ds=1 and ds=5, seeds 0-1.
+  - name: rows_gpu_tuned
+    kind: warmbatch
+    groups: [*casp14]
+    ds: [1, 5]
+    seeds: [0, 1]
+    args: ["--skip-null-guidance"]
+    timeout_s: 5400
+    budget_s: 14400

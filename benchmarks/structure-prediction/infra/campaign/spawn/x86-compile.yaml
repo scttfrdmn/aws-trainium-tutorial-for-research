@@ -1,0 +1,26 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# lagotto spawn-config for the off-box NEFF compile host (#134, #113): a large-memory x86_64
+# instance booted from the SAME Neuron DLAMI as the trn2 box (same toolchain, same NEFF keys).
+#   lagotto watch "r7i.8xlarge,r7i.12xlarge" --action spawn --until-landed \
+#     --spawn-config infra/campaign/spawn/x86-compile.yaml
+# The same launch with spawn alone (its --config takes only plugins, so the settings are flags):
+#   spawn launch sp-x86-compile --instance-type r7i.8xlarge --region <REGION> --ami <NEURON_DLAMI_AMI_ID> \
+#     --ttl 8h --on-complete terminate --completion-file /var/tmp/sp-campaign.done --volume-size 500 \
+#     --user-data-file <RENDERED_USERDATA> --iam-policy-file <RENDERED_IAM_POLICY> \
+#     --tag Project=structure-prediction --tag Role=x86-compile
+# Fill every <NAME> before launching. The user data's DEADLINE should be +450m (ttl 8h).
+name: sp-x86-compile
+region: <REGION>
+ami: <NEURON_DLAMI_AMI_ID>           # SSM /aws/service/neuron/dlami/torch-neuronx-2.14.0/ubuntu-24.04/latest/image_id
+ttl: 8h
+on_complete: terminate
+completion_file: /var/tmp/sp-campaign.done
+volume_size: 500                     # caches, inputs and the compile workdirs
+user_data_file: <RENDERED_USERDATA>
+iam_policy_file: <RENDERED_IAM_POLICY>   # scoped to the bucket prefix (iam-s3-prefix.json)
+tags:
+  Project: structure-prediction
+  Phase: B
+  Role: x86-compile
