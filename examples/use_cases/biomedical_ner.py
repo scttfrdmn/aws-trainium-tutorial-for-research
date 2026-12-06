@@ -361,7 +361,8 @@ def run(config: dict | None = None) -> dict[str, Any]:
     amp = contextlib.nullcontext
     if backend == "neuron":
         if cfg.compile:
-            fwd = torch.compile(model, backend="neuron")
+            # Static shapes only on TorchNeuron (dynamic=False; Neuron 2.34 known issues).
+            fwd = torch.compile(model, backend="neuron", dynamic=False)
         if cfg.autocast_bf16:
 
             def amp():

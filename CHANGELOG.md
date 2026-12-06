@@ -30,6 +30,10 @@ Project work (milestones, issues, labels) is tracked on
   `advanced/advanced_patterns_nki.py` uses `import nki` / `import nki.language as nl` and
   `nki.simulate`. The trace-cache note now records that aws-neuron-sdk#1454 was closed as working
   as designed.
+- **TorchNeuron `torch.compile` passes `dynamic=False`** (`examples/use_cases/_device.py`,
+  `biomedical_ner.py`). The Neuron 2.34 known issues say TorchNeuron's `torch.compile` requires
+  it. PyTorch's default can switch a graph to dynamic shapes after a second input shape. The
+  examples keep their shapes fixed, so each new shape still gets its own static graph.
 - **Install comments.** `requirements.txt` and `Makefile` now say Neuron 2.34, and that AWS no
   longer supports PyTorch/XLA for training (since 2.30). The pins are unchanged:
   `torch-neuronx==2.14.*`, `2.9.*`, `neuronx-cc==2.*`, `nki`. The PyTorch 2.9 DLAMI, which AWS
