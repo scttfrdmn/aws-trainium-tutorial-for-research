@@ -208,3 +208,33 @@ def test_ner_config_accepts_warmup_steps():
     assert NerConfig().warmup_steps == 3
     cfg = NerConfig.from_dict({"warmup_steps": 5, "seed": 11, "unknown": 1})
     assert cfg.warmup_steps == 5 and cfg.seed == 11
+
+
+def test_sweeps_on_different_neuron_releases_stay_separate(tmp_path: Path, monkeypatch):
+    """Two sweeps on one instance but different Neuron releases render as two rows, and artifacts in
+    per-run subdirectories are found (so a new release doesn't overwrite the last one's history)."""
+    from validation import render_status
+
+    ex = registry.get("ner_biomedical")
+    for sdk, f1s in (("2.33.38", [0.84, 0.85, 0.86]), ("2.34.29", [0.70, 0.71, 0.72])):
+        run_dir = tmp_path / f"run-{sdk}"
+        for seed, f1 in enumerate(f1s):
+            ValidationResult(
+                example=ex.module,
+                variant=ex.key,
+                status="passed" if f1 >= 0.75 else "failed",
+                instance_type="trn2.3xlarge",
+                seed=seed,
+                metrics={"eval_f1": f1},
+                versions={"neuron_sdk": sdk},
+            ).write(run_dir)
+    monkeypatch.setattr(render_status, "RESULTS_DIR", tmp_path)
+    out = render_status.render()
+    rows = _ex_rows(out, ex.key)
+    assert len(rows) == 2
+    assert "2.33.38" in rows[0] and "✅ passed" in rows[0] and "(n=3)" in rows[0]
+    assert "2.34.29" in rows[1] and "❌ failed (3/3 seeds)" in rows[1]
+    # Coverage counts a pass on any release, but the latest release's result is stated beside it.
+    assert "**Coverage: 1/" in out
+    assert "On the latest Neuron release run (tools 2.34.29): 0/" in out
+    assert "Not passing there: `ner_biomedical`" in out

@@ -31,7 +31,7 @@ the registry thresholds (`metric >= min`).
 
 TorchNeuron is the default path; PyTorch/XLA is optional (the only path on Trn1). AWS no longer
 supports PyTorch/XLA for training (since Neuron 2.30): the `<key>_xla` entries still run, and are
-validated on Neuron 2.33.38, but that stack gets no fixes. `--backend` picks one per launch, because
+validated on Neuron 2.33, but that stack gets no fixes. `--backend` picks one per launch, because
 the two need different venvs:
 
 | `--backend` | Runs | Typical instance | DLAMI and its venv | Venv guard |

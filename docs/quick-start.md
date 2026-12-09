@@ -19,8 +19,8 @@ of 2.34, Trn2/Trn3 only. Every example defaults to `device="auto"`: TorchNeuron 
 else PyTorch/XLA, else CPU, with one log line saying which. **PyTorch/XLA** (`torch-neuronx
 2.9.0.2.15`, unchanged since 2.31) is optional, and the only path on Trn1. AWS no longer supports it
 for training (since Neuron 2.30): it still works but gets no fixes, so Trn1 has no AWS-supported
-training path on current Neuron. The hardware results are validated on Neuron 2.33.38; the 2.34
-re-run is pending. See [Running on TorchNeuron](main_tutorial_doc.md#running-on-torchneuron) and
+training path on current Neuron. TorchNeuron results are validated on Neuron 2.34 (6 of 7;
+antibody misses its gate there, #155) and 2.33; PyTorch/XLA results on 2.33. See [Running on TorchNeuron](main_tutorial_doc.md#running-on-torchneuron) and
 [TorchNeuron vs XLA](../VERSION_MATRIX.md#-the-pytorch-path-torchneuron-by-default-xla-optional).
 
 ## Installation
@@ -115,9 +115,9 @@ requests didn't get capacity in our tests.
 ### Using Trn2
 
 **`trn2.3xlarge` is the default instance.** It runs TorchNeuron, this tutorial's default path.
-[`VALIDATED.md`](../VALIDATED.md) shows all 6 single-device training examples passing on it on
-TorchNeuron (`antibody_affinity_slm` on its 5-seed mean; the new `serve_ner` serving example is
-pending its first run), and all 6 on the
+[`VALIDATED.md`](../VALIDATED.md) shows 6 of the 7 single-device examples passing on it on
+TorchNeuron with Neuron 2.34, including the `serve_ner` serving example (`antibody_affinity_slm`
+passed on 2.33 but misses its mean gate on 2.34, #155), and all 6 on the
 optional PyTorch/XLA path across `trn1.2xlarge` and `trn2.3xlarge`. What to know before you plan a Trn2
 run:
 
@@ -170,7 +170,7 @@ cache is the local directory `TORCH_NEURONX_NEFF_CACHE_DIR` (default `/tmp/neff_
 **`trn1.2xlarge` is the cheaper alternative.** It's usually available on spot (about $0.40/hr,
 illustrative) but runs only PyTorch/XLA, since TorchNeuron doesn't support Trn1. AWS no longer
 supports PyTorch/XLA for training (since Neuron 2.30): it still works, and is validated here on
-Neuron 2.33.38, but it gets no fixes. The examples' `device="auto"` picks XLA there, so the same
+Neuron 2.33, but it gets no fixes. The examples' `device="auto"` picks XLA there, so the same
 commands work. In the harness, use `--backend xla` and the `<key>_xla` entries (step 5). PyTorch/XLA
 is also what `qwen3_lora` and `tp_full_finetune` (optimum-neuron) and the Inf2 serving pipeline need,
 on any instance.

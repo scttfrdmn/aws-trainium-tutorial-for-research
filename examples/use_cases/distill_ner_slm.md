@@ -85,19 +85,20 @@ example) is NER-specific.
 
 ### TorchNeuron (default path)
 
-✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager; 2.34
-re-run pending; the harness config: 2000 train / 600 eval sentences, 2 teacher + 3 distillation
-epochs): student eval_f1 **0.5875** (gate: ≥ 0.55), 198 s wall-clock for the harness run. The same
+✅ **Hardware-validated on `trn2.3xlarge`** (eager; the harness config: 2000 train / 600 eval
+sentences, 2 teacher + 3 distillation epochs): student eval_f1 **0.589** on Neuron 2.34
+(torch-neuronx 2.14.3.1, 131 s, 2026-12-09) and **0.5875** on 2.33 (torch-neuronx 2.14.3, 198 s);
+gate ≥ 0.55. The same
 config on PyTorch/XLA on the same instance type gave 0.5732 in 1273 s.
 
 ### Optional: PyTorch/XLA
 
 > **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
-> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
+> Neuron 2.33) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 ✅ **Hardware-validated on trn1.2xlarge** (Neuron 2.30, torch 2.9.1): teacher eval_f1 **0.8023**,
 distilled student eval_f1 **0.5732** — **71.4% of the teacher's F1 at 3.8× fewer parameters**.
-Re-validated on Neuron 2.33.38 on `trn1.2xlarge` and `trn2.3xlarge` (student F1 0.5732 on both).
+Re-validated on Neuron 2.33 on `trn1.2xlarge` and `trn2.3xlarge` (student F1 0.5732 on both).
 
 Two lessons surfaced *because* we ran it on hardware (XLA path; both are now baked into the code
 that both backends run):

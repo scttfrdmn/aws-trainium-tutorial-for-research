@@ -90,7 +90,7 @@ per shape**. The first call of a matmul took 55 s, the repeat 0.0008 s, and the 
 (`TORCH_LOGS=graph_breaks`, `torch._dynamo.explain`).
 
 > **Optional: PyTorch/XLA (Trn1, and libraries that need it).** AWS hasn't supported PyTorch/XLA
-> for training since Neuron 2.30: it still works (validated here on 2.33.38) but gets no fixes, and
+> for training since Neuron 2.30: it still works (validated here on Neuron 2.33) but gets no fixes, and
 > Trn1 has no AWS-supported training path on current Neuron. PyTorch/XLA does **not** run your ops
 > the moment you write them. It *records* them lazily into a graph, and nothing actually executes
 > until something forces it — that something is `xm.mark_step()` (or reading a tensor's value).
@@ -308,7 +308,7 @@ Source: AWS's [build your first model](https://awsdocs-neuron.readthedocs-hosted
 ### Optional: the PyTorch/XLA skeleton (Trn1, and libraries that need it)
 
 AWS hasn't supported PyTorch/XLA for training since Neuron 2.30. This skeleton still works (the XLA
-path is validated here on 2.33.38), but it gets no fixes.
+path is validated here on Neuron 2.33), but it gets no fixes.
 
 ```python
 import torch

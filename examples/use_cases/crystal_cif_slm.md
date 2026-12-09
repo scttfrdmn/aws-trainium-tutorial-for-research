@@ -90,16 +90,16 @@ works and reports `validity_rate = -1.0` (not measured).
 
 ### TorchNeuron (default path)
 
-✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager, same
-8000-CIF / 1-epoch config; 2.34 re-run pending): gated **`inv_val_perplexity` = 0.5766**, 256 s
-wall-clock for the harness run. That matches the XLA runs below (0.5764).
+✅ **Hardware-validated on `trn2.3xlarge`** (eager, same 8000-CIF / 1-epoch config): gated
+**`inv_val_perplexity` = 0.5766** on Neuron 2.34 (torch-neuronx 2.14.3.1, 131 s, 2026-12-09) and on
+2.33 (torch-neuronx 2.14.3, 256 s wall-clock for the harness run). That matches the XLA runs below (0.5764).
 [`/VALIDATED.md`](../../VALIDATED.md) records only the gated metric, so this run's `validity_rate`
 isn't quoted here.
 
 ### Optional: PyTorch/XLA
 
 > **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
-> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
+> Neuron 2.33) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 ✅ **Hardware-validated on trn1.2xlarge** (Neuron 2.30, torch 2.9.1; 6L/384d char GPT, 8000 CIFs,
 1 epoch): **val_perplexity = 1.735** (low single-digit — the LM learned CIF syntax/statistics well)
@@ -113,7 +113,7 @@ not gated**, and why low perplexity ≠ valid structures: the two metrics measur
 the gap between them is the real lesson. Train longer / on more data (the 36k-CIF full corpus) to lift
 the validity rate.
 
-Re-validated on Neuron 2.33.38 on `trn1.2xlarge` and `trn2.3xlarge` (`inv_val_perplexity` 0.5764 on
+Re-validated on Neuron 2.33 on `trn1.2xlarge` and `trn2.3xlarge` (`inv_val_perplexity` 0.5764 on
 both).
 
 A bf16 lesson surfaced on hardware (XLA path; the fix is in the code both backends run): masking

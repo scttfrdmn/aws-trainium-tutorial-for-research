@@ -51,8 +51,8 @@ CV_SMOKE=1 python examples/use_cases/cv_utilization_spike.py
 
 ### TorchNeuron (default path)
 
-**trn2.3xlarge**, single process, Neuron 2.33.38 / torch-neuronx 2.14.3, batch=64 (2.34 re-run
-pending):
+**trn2.3xlarge**, single process, batch=64. On Neuron 2.34 (torch-neuronx 2.14.3.1, 2026-12-09)
+the compiled default gave **2.97** (218 s). The table is from Neuron 2.33 (torch-neuronx 2.14.3):
 
 | Mode | ViT/CNN achieved TFLOP/s | Gate (≥ 2.0) | Harness wall-clock |
 |---|---:|---|---:|
@@ -65,7 +65,7 @@ and TFLOP/s of these runs aren't in [`/VALIDATED.md`](../../VALIDATED.md), so on
 ### Optional: PyTorch/XLA
 
 > **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
-> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
+> Neuron 2.33) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 **trn1.2xlarge**, 1 NeuronCore, Neuron 2.30 (`neuronx-cc 2.25.3371`, torch 2.9.1), batch=64:
 
@@ -74,7 +74,7 @@ and TFLOP/s of these runs aren't in [`/VALIDATED.md`](../../VALIDATED.md), so on
 | **CNN** (small residual) | 2.47 M | **109.9 GFLOP** | **307.3 ms** | **1.07** |
 | **ViT** (patch-embed, 256-wide, 6 blocks) | 4.81 M | 41.3 GFLOP | 22.5 ms | **5.51** |
 
-**→ The ViT achieves 5.1× the CNN's TFLOP/s on the same chip.** (Re-validated on Neuron 2.33.38 on
+**→ The ViT achieves 5.1× the CNN's TFLOP/s on the same chip.** (Re-validated on Neuron 2.33 on
 `trn1.2xlarge`: 4.65×. On `trn2.3xlarge` the XLA run fails: `neuronx-cc 2.28` segfaults compiling one
 of its graphs for Trn2. That's issue #23, filed upstream as
 [aws-neuron-sdk#1444](https://github.com/aws-neuron/aws-neuron-sdk/issues/1444); both are still

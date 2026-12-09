@@ -2,35 +2,43 @@
 
 This file is **generated** by `validation/render_status.py` from the provenance artifacts in `validation/results/`. Do not edit by hand. Each row reflects a real run on real Neuron hardware (or marks the example as not-yet-validated).
 
-_Last rendered: 2026-12-08_
+_Last rendered: 2026-12-09_
 
 ## TorchNeuron (default path; Trn2/Trn3)
 
 The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+, `device="neuron"`; public beta as of Neuron SDK 2.34). These are the runs the coverage line counts.
 
-**Coverage: 6/7 examples validated on hardware.**
+**Coverage: 7/7 examples validated on hardware.**
 
-| Example | Status | Instance | Neuron SDK | torch-neuronx | Key metric | Wall clock | Commit | When |
+On the latest Neuron release run (tools 2.34.29): 6/7 pass. Not passing there: `antibody_affinity_slm`.
+
+| Example | Status | Instance | Neuron tools | torch-neuronx | Key metric | Wall clock | Commit | When |
 |---------|--------|----------|-----------|---------------|-----------|-----------|--------|------|
-| `ner_biomedical` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_f1=0.8491 | 174.99s | 722bc2d | 2026-12-01 |
 | `ner_biomedical` | ✅ passed | trn2.3xlarge | — | 2.14.3.0.1+b1b6c66 | eval_f1=0.8491 | 245.01s | 504209b | 2026-10-26 |
+| `ner_biomedical` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_f1=0.8491 | 174.99s | 722bc2d | 2026-12-01 |
 | `ner_biomedical` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_f1=0.8502±0.0052 (n=4) | 106.48s | 88b7edc | 2026-10-27 |
+| `ner_biomedical` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | eval_f1=0.8502 | 140.54s | ab4a6a5 | 2026-12-09 |
 | `satellite_landcover` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_acc=0.7500 | 82.01s | 722bc2d | 2026-12-01 |
 | `satellite_landcover` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_acc=0.7500 | 108.31s | 88b7edc | 2026-10-27 |
+| `satellite_landcover` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | eval_acc=0.7500 | 57.99s | ab4a6a5 | 2026-12-09 |
 | `cv_utilization_spike` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | vit_over_cnn_tflops=2.4900 | 235.62s | 722bc2d | 2026-12-01 |
 | `cv_utilization_spike` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | vit_over_cnn_tflops=2.3280 | 229.61s | 4417206 | 2026-10-29 |
+| `cv_utilization_spike` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | vit_over_cnn_tflops=2.9710 | 218.24s | ab4a6a5 | 2026-12-09 |
 | `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | student_f1=0.5875 | 188.01s | 722bc2d | 2026-12-01 |
 | `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | student_f1=0.5875 | 198.16s | 88b7edc | 2026-10-27 |
+| `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | student_f1=0.5890 | 131.23s | ab4a6a5 | 2026-12-09 |
 | `antibody_affinity_slm` | ✅ passed (mean) | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | spearman=0.4302±0.0912 (n=5, gate: mean) | 117.72s | 722bc2d | 2026-12-01 |
+| `antibody_affinity_slm` | ❌ failed (mean) | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | spearman=0.3813±0.0319 (n=5, gate: mean) | 108.83s | ab4a6a5 | 2026-12-09 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 168.13s | 722bc2d | 2026-12-01 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 255.84s | 88b7edc | 2026-10-27 |
-| `serve_ner` | ⚠️ unvalidated | — | — | — | — | — | — | — |
+| `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | inv_val_perplexity=0.5766 | 130.81s | ab4a6a5 | 2026-12-09 |
+| `serve_ner` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | logit_fidelity=1.0000 | 71.13s | ab4a6a5 | 2026-12-09 |
 
 ### More TorchNeuron configurations
 
 Other settings of the same examples (e.g. eager vs `torch.compile`, bf16 vs fp32), kept for comparison. Not counted in the coverage line.
 
-| Example | Status | Instance | Neuron SDK | torch-neuronx | Key metric | Wall clock | Commit | When |
+| Example | Status | Instance | Neuron tools | torch-neuronx | Key metric | Wall clock | Commit | When |
 |---------|--------|----------|-----------|---------------|-----------|-----------|--------|------|
 | `ner_biomedical_compile` | ✅ passed | trn2.3xlarge | — | 2.14.3.0.1+b1b6c66 | eval_f1=0.8373 | 845.94s | e8f1c90 | 2026-10-26 |
 | `ner_biomedical_compile` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | eval_f1=0.8605 | 3034.99s | 4417206 | 2026-10-29 |
@@ -44,7 +52,7 @@ The same examples on the PyTorch/XLA path (`torch-neuronx` 2.9, `device="xla"`):
 
 **XLA coverage: 6/6 examples validated on hardware.** (6 validated on more than one instance — one row each below.)
 
-| Example | Status | Instance | Neuron SDK | torch-neuronx | Key metric | Wall clock | Commit | When |
+| Example | Status | Instance | Neuron tools | torch-neuronx | Key metric | Wall clock | Commit | When |
 |---------|--------|----------|-----------|---------------|-----------|-----------|--------|------|
 | `ner_biomedical_xla` | ✅ passed | trn1.2xlarge | 2.33.38 | 2.9.0.2.15.32035+de43f57c | eval_f1=0.8480 | 1019.17s | 5351772 | 2026-10-21 |
 | `ner_biomedical_xla` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.9.0.2.15.32035+de43f57c | eval_f1=0.8465 | 962.6s | 9da6b94 | 2026-10-26 |
@@ -78,4 +86,6 @@ These need one process per NeuronCore (`torchrun`), which the single-device auto
 - A full run that reports a different backend than its entry's (e.g. a silent CPU fallback) is recorded as ❌ failed.
 - **(mean)** / ⚠️ **insufficient seeds** — the example is gated on the mean of its metric over a multi-seed sweep (`gate: mean`); a run with fewer seeds than its registry `default_seeds` is not counted as validated.
 
-Artifacts: `validation/results/*.json` · Logs: `validation/logs/`
+- **Neuron tools** is the `neuron-ls` (aws-neuronx-tools) version the run recorded, not the SDK release number: 2.33.38 is from a Neuron 2.33 DLAMI, 2.34.29 ships in Neuron SDK 2.34.0.
+
+Artifacts: `validation/results/**/*.json` (one subdirectory per hardware run) · Logs: `validation/logs/`

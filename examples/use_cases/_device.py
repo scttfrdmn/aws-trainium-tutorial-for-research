@@ -8,7 +8,7 @@ Two ways to run PyTorch on Trainium are supported:
   get bf16 from ``torch.autocast``.
 * ``device="xla"`` -- **optional**: PyTorch/XLA (``torch_xla``, torch-neuronx 2.9), the only option
   on Trn1 and what libraries such as optimum-neuron need. AWS hasn't supported it for training since
-  Neuron 2.30; it still works (validated on 2.33.38) but gets no fixes. Tensors live on
+  Neuron 2.30; it still works (validated on Neuron 2.33) but gets no fixes. Tensors live on
   ``xm.xla_device()``, the optimizer steps through ``xm.optimizer_step`` and ``xm.mark_step`` cuts
   the lazy graph, and ``MpDeviceLoader`` feeds batches.
 

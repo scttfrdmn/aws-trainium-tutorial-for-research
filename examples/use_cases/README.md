@@ -18,7 +18,7 @@ backend) if it's available, else **PyTorch/XLA**, else CPU. It prints one line s
 - **PyTorch/XLA is optional.** It's the only path on Trn1, and the stack optimum-neuron needs, so the
   [Qwen3 LoRA](qwen3_lora_finetune.md) and tensor-parallel examples are **XLA-only**. AWS hasn't
   supported PyTorch/XLA for training on Trainium since Neuron 2.30, so Trn1 has no AWS-supported
-  training path on current Neuron. It still works (validated on 2.33.38) but gets no fixes. To take
+  training path on current Neuron. It still works (validated on Neuron 2.33) but gets no fixes. To take
   the XLA path on a box that has both, set the example's device variable to `xla`.
 
 | Example | Device override | `torch.compile` on TorchNeuron |
@@ -42,7 +42,7 @@ the two stacks.
 
 Work through these roughly in order — each builds on the concepts of the last. Statuses come from
 [`VALIDATED.md`](../../VALIDATED.md): TorchNeuron runs on `trn2.3xlarge` first, PyTorch/XLA runs second.
-The TorchNeuron results are from Neuron 2.33.38; the 2.34 re-run is pending.
+The TorchNeuron statuses are from Neuron 2.34 (run 2026-12-09) unless noted; PyTorch/XLA from 2.33.
 
 | # | Example | Domain | Teaches | Status |
 |---|---|---|---|---|
@@ -61,14 +61,14 @@ show off "the shape the hardware wants" from the [utilization spike](cv_utilizat
 | # | Example | Domain | Teaches | Status |
 |---|---|---|---|---|
 | 6 | [Distill NER → SLM](distill_ner_slm.py) | NLP / distillation | knowledge distillation (KL+CE, temperature); student F1 vs teacher at N× compression | ✅ validated: TorchNeuron (trn2.3xlarge, student F1 0.588); XLA (student F1 0.573 on trn1.2xlarge and trn2.3xlarge) |
-| 7 | [Antibody affinity SLM](antibody_affinity_slm.py) | Protein / drug discovery | ESM-2 protein LM → binding-affinity regression on real antibody sequences (Spearman) | ✅ TorchNeuron (fp32): 5-seed mean Spearman 0.43 (trn2.3xlarge; bf16 failed the gate). ✅ XLA: 5-seed mean Spearman 0.41 (trn2.3xlarge) |
+| 7 | [Antibody affinity SLM](antibody_affinity_slm.py) | Protein / drug discovery | ESM-2 protein LM → binding-affinity regression on real antibody sequences (Spearman) | ❌ TorchNeuron on 2.34 (fp32): 5-seed mean Spearman 0.381, below the 0.40 gate ([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)); ✅ on 2.33 (0.43; bf16 failed the gate). ✅ XLA: 5-seed mean Spearman 0.41 (trn2.3xlarge, 2.33) |
 | 8 | [Crystal-CIF SLM](crystal_cif_slm.py) | Materials science | CrystaLLM-style char GPT generating crystal structures from a composition (perplexity + pymatgen validity) | ✅ validated: TorchNeuron (trn2.3xlarge, gated `inv_val_perplexity` 0.577); XLA (0.576 on trn1.2xlarge and trn2.3xlarge) |
 
 ### Serving on Trn2/Trn3
 
 | # | Example | Domain | Teaches | Status |
 |---|---|---|---|---|
-| 9 | [Serve the NER classifier](serve_ner.md) | Inference | serving a fine-tuned token classifier on TorchNeuron (eager vs `torch.compile`): fidelity vs CPU, first-call compile cost, p50/p95 latency, fixed-shape batch buckets, a minimal HTTP endpoint | ⏳ pending hardware (trn2.3xlarge, Neuron 2.34; #25) |
+| 9 | [Serve the NER classifier](serve_ner.md) | Inference | serving a fine-tuned token classifier on TorchNeuron (eager vs `torch.compile`): fidelity vs CPU, first-call compile cost, p50/p95 latency, fixed-shape batch buckets, a minimal HTTP endpoint | ✅ validated: TorchNeuron (trn2.3xlarge, Neuron 2.34): fidelity 0.999999; compiled p50 2.8 ms at batch 1 vs 14.9 ms eager |
 
 Each has a companion `.md` with prerequisites, "what you'll learn," run instructions, and an honest
 validation record. Most expose a CPU **smoke path** (e.g. `NER_SMOKE=1` / `CV_SMOKE=1`) so you can

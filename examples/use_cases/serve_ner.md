@@ -66,7 +66,17 @@ seed: fidelity and latency are still meaningful, but the labels aren't.
 
 ## Status
 
-⏳ **Pending hardware validation** on `trn2.3xlarge` (Neuron 2.34), tracked in
-[#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25). Results will appear
-in [`VALIDATED.md`](../../VALIDATED.md). CPU smoke runs (tiny model, and `bert-base-cased`) pass:
-fidelity 1.0, and the HTTP endpoint returns per-token labels.
+✅ **Hardware-validated** on `trn2.3xlarge`, Neuron 2.34 (torch-neuronx 2.14.3.1, neuronx-cc 2.29,
+fp32, 2026-12-09; 71 s for the whole run):
+
+| | eager | `torch.compile` |
+|---|---:|---:|
+| first call, batch 1 / 8 | 5.9 s / 5.0 s | 20.6 s / 22.5 s |
+| p50 latency, batch 1 | 14.9 ms | **2.8 ms** |
+| p50 latency, batch 8 | 26.9 ms | **7.9 ms** |
+| throughput at p50, batch 8 | 298 seq/s | **1018 seq/s** |
+
+`logit_fidelity` 0.999999 against the CPU fp32 reference (max abs logit difference 3e-6), and every
+real token's predicted label matched it. p95 sat within 2% of p50 in every case. Compiled is about
+5× faster per request at batch 1 and 3.4× at batch 8, for a first call about 4× slower. Pay it once
+at startup, as the HTTP server does. See [`VALIDATED.md`](../../VALIDATED.md).

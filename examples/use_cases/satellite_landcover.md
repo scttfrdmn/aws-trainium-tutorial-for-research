@@ -124,21 +124,21 @@ TorchNeuron run was eager (the default).
 
 ### TorchNeuron (default path)
 
-✅ **Hardware-validated on `trn2.3xlarge`** (Neuron 2.33.38 / torch-neuronx 2.14.3, eager; 2.34
-re-run pending): `eval_acc = 0.75` on the held-out RODA patches, **108 s** wall-clock for the whole
-harness run. Eager TorchNeuron has no up-front whole-graph compile (each op compiles the first time
+✅ **Hardware-validated on `trn2.3xlarge`** (eager): `eval_acc = 0.75` on the held-out RODA patches
+on Neuron 2.34 (torch-neuronx 2.14.3.1, **58 s**, 2026-12-09) and on 2.33 (torch-neuronx 2.14.3,
+**108 s** wall-clock for the whole harness run). Eager TorchNeuron has no up-front whole-graph compile (each op compiles the first time
 it sees a shape), and this run showed none of the long cold compile described below. The same config
 on PyTorch/XLA on the same instance type took 636 s.
 
 ### Optional: PyTorch/XLA
 
 > **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
-> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
+> Neuron 2.33) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
 ✅ **Hardware-validated on `trn1.2xlarge`** (us-west-2, Neuron 2.30 / torch 2.9.1): `eval_acc = 0.75`
 on the held-out RODA patches (4 classes: Tree/Grassland/Cropland/Built-up), trained end-to-end on
 real Sentinel-2 + WorldCover open data. Warm-cache train wall-clock **~80 s**. Re-validated on
-Neuron 2.33.38 on `trn1.2xlarge` and `trn2.3xlarge` (both `eval_acc = 0.75`).
+Neuron 2.33 on `trn1.2xlarge` and `trn2.3xlarge` (both `eval_acc = 0.75`).
 
 **The interesting part — the XLA compile story (a real teaching artifact).** This small-conv residual
 CNN is *slow to compile* on the trn1.2xlarge's 8 vCPUs: a cold compile of the training graph took **~44

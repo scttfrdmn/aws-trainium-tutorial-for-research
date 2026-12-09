@@ -10,8 +10,8 @@ This document tracks software versions, dependencies, and the current platform d
 > as of December 2026 (SDK 2.34.0, released 2026-11-30). They are documented compatibility targets, not
 > the result of a fresh end-to-end hardware run on every cell — re-validate against the live release
 > notes before pinning a production environment. (The exact SDK each example's hardware result was
-> captured on is recorded per row in [`VALIDATED.md`](VALIDATED.md): validated on Neuron 2.33.38; the
-> 2.34 re-run is pending. The XLA `torch-neuronx` build is identical from 2.31.1 through 2.34 — only
+> captured on is recorded per row in [`VALIDATED.md`](VALIDATED.md): TorchNeuron on Neuron 2.34 and
+> 2.33, PyTorch/XLA on 2.33. The XLA `torch-neuronx` build is identical from 2.31.1 through 2.34 — only
 > the compiler changed.)
 
 ## 🧠 Core Neuron Stack (Neuron SDK 2.34.0 — November 30, 2026)
@@ -59,7 +59,7 @@ override such as `NER_DEVICE=xla`. It is the **only** PyTorch path on Trn1, and 
 > ([announcement](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/announcements/neuron2.x/announce-no-support-pytorch-xla-training.html))
 > This tutorial keeps XLA as the optional path, and `trn1.2xlarge` as the cheaper option, because it
 > still works: all 6 single-device examples are validated on it in [`VALIDATED.md`](VALIDATED.md), on
-> Neuron 2.33.38. But it gets no fixes, and since TorchNeuron is Trn2/Trn3 only, **Trn1 has no
+> Neuron 2.33. But it gets no fixes, and since TorchNeuron is Trn2/Trn3 only, **Trn1 has no
 > AWS-supported training path on current Neuron.** XLA *inference* ended on Trn2/Trn3 in 2.34, and on
 > Inf2/Trn1 it has been in maintenance mode since 2.31: critical security and bug fixes only
 > ([announcement](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/announcements/neuron2.x/announce-maintenance-pytorch-xla-inference.html)).
@@ -97,10 +97,12 @@ name:
   (default `/tmp/neff_cache`), with no S3 cache. So the S3 compile-cache lesson applies to PyTorch/XLA
   only. The harness's `--cache-url` sets `TORCH_NEURONX_NEFF_CACHE_DIR` on `--backend neuron` (a local
   path; `s3://` is rejected) and `NEURON_COMPILE_CACHE_URL` on `--backend xla`.
-- **Coverage:** all 6 single-device examples are validated on TorchNeuron (`antibody_affinity_slm` on
-  its 5-seed mean, in fp32), and all 6 on PyTorch/XLA, on Neuron 2.33.38; the 2.34 re-run is pending.
-  The serving example `serve_ner` (TorchNeuron only) is pending its first hardware run.
-  See [`VALIDATED.md`](VALIDATED.md).
+- **Coverage:** on Neuron 2.34 (2026-12-09, trn2.3xlarge), 6 of the 7 TorchNeuron examples pass,
+  including the serving example `serve_ner`. `antibody_affinity_slm` passed its 5-seed mean gate on
+  2.33 (0.430) but misses it on 2.34 (0.381;
+  [#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155); rerunning with
+  `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` gave identical seeds). All 6 pass on PyTorch/XLA, on
+  Neuron 2.33. See [`VALIDATED.md`](VALIDATED.md).
 
 **What changed in TorchNeuron 2.34** (from AWS's release notes; not yet re-measured here):
 - Dynamic NKI kernels are on by default for eager scatter/gather/indexing, `AdamW(fused=True)` and
@@ -278,7 +280,7 @@ bandwidth, ~1.3 PFLOPS FP8 per chip. Confirm exact figures on the
 | NxD Inference dropped Inf2/Trn1 | NxD Inference ≥ 2.29 | Pin to Neuron 2.28, or move to Trn2+ | Expected (hardware focus shift) |
 | NxD Inference now in maintenance mode | NxD Inference (2.32) | Feature work is slowing; track the release notes | As of Neuron 2.32 |
 | NumPy 2.1 dropped | Neuron 2.32 | Use NumPy 2.2 or 2.3 | As of Neuron 2.32 |
-| PyTorch/XLA no longer supported for training | `torch-neuronx` 2.9, Neuron ≥ 2.30 | It still runs (validated here on 2.33.38) but gets no fixes. On Trn2/Trn3, use TorchNeuron; Trn1 has no AWS-supported training path | [Announced by AWS](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/announcements/neuron2.x/announce-no-support-pytorch-xla-training.html) |
+| PyTorch/XLA no longer supported for training | `torch-neuronx` 2.9, Neuron ≥ 2.30 | It still runs (validated here on Neuron 2.33) but gets no fixes. On Trn2/Trn3, use TorchNeuron; Trn1 has no AWS-supported training path | [Announced by AWS](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/announcements/neuron2.x/announce-no-support-pytorch-xla-training.html) |
 | PyTorch/XLA inference on Inf2/Trn1 in maintenance mode | Neuron ≥ 2.31 | Critical security and bug fixes only; put new serving on Trn2/Trn3 | [Announced by AWS](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/announcements/neuron2.x/announce-maintenance-pytorch-xla-inference.html) |
 | NxD Inference APIs + PyTorch/XLA inference ended on Trn2/Trn3 | Neuron 2.34 | LLMs: vLLM Neuron (GA in 2.34). Other models: TorchNeuron eager or `torch.compile(backend="neuron")` (beta) | As of Neuron 2.34 |
 | vLLM Neuron can't serve classifiers | vLLM Neuron `0.32.0.1.3.0` | Pooling is `embed` only (no `classify` / `token_classify`); serve BERT-style classifiers on TorchNeuron ([#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25)) | As of Neuron 2.34 |
@@ -494,7 +496,8 @@ python -c "import torch_neuronx; print('Neuron version:', torch_neuronx.__versio
 
 **Sourcing**: Versions and platform direction in this file reflect the AWS Neuron release notes,
 announcements, the Neuron pip index and the DLAMI SSM parameters as of **December 2026** (Neuron
-2.34.0). Hardware results are on Neuron 2.33.38; the 2.34 re-run is pending. The switch to TorchNeuron
+2.34.0). TorchNeuron hardware results are on Neuron 2.34 (run 2026-12-09) and 2.33; PyTorch/XLA
+results are on 2.33. The switch to TorchNeuron
 as this tutorial's default path dates from **2026-11-29**
 ([#121](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/121)). Treat
 performance/cost tables as planning estimates, not measured benchmarks. Re-check the live release
