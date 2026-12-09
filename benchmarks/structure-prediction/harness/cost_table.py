@@ -42,11 +42,12 @@ Definitions (fixed with the schema; later phases append rows, never redefine col
   the utilisation above which a Capacity Block row stays cheaper than the reference
   (the cheapest obtainable GPU platform at the same ds, or --reference).
 * 1.4, tuned rows (#138): a run with opt-in tuning flags set (`TUNING_FLAGS`: the port fork's
-  features, or the harness's GPU null-guidance skip) is its own platform, labelled
-  `tuned[...]`, with its own mean row and its own accuracy gate; it never merges with the
-  as-published rows. The flags come from the run manifest's recorded environment (plus the
-  result's run env); `port_rev` is the boltz-neuron commit of neuron rows. A label only names
-  the port commit when one platform ran on more than one. Untuned labels are unchanged.
+  features, or the harness's GPU hooks: the null-guidance skip and stock Boltz's torch.compile
+  switches) is its own platform, labelled `tuned[...]`, with its own mean row and its own
+  accuracy gate; it never merges with the as-published rows. The flags come from the run
+  manifest's recorded environment (plus the result's run env); `port_rev` is the boltz-neuron
+  commit of neuron rows. A label only names the port commit when one platform ran on more than
+  one. Untuned labels are unchanged.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import statistics
 import sys
 from collections import defaultdict
@@ -61,6 +63,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from harness import gpu_tuning
 from harness.schema import COST_COLUMNS, COST_SCHEMA
 
 PHASE = "A"
@@ -75,7 +78,10 @@ TUNING_FLAGS = (
     "BOLTZ_NEURON_TRIMUL_LAYOUT",
     "BOLTZ_NEURON_K24_",
     "BOLTZ_FIX_SKIP_NULL_GUIDANCE",  # the harness's GPU hook (harness.null_guidance)
+    "BOLTZ_FIX_COMPILE",  # stock Boltz's torch.compile switches (harness.gpu_tuning)
 )
+# A comma separates two flags only before a flag name: BOLTZ_FIX_COMPILE's value is a list.
+_SPEC_SPLIT = re.compile(r"[\s;]+|,(?=\s*[A-Z][A-Z0-9_]*(?:=|[\s,;]|$))")
 OFF_VALUES = ("", "0", "false", "no", "off")
 PORT_REPO = "boltz-neuron"  # the --repo NAME whose commit is a neuron row's port_rev
 
@@ -92,6 +98,16 @@ def is_tuning_flag(name: str) -> bool:
     )
 
 
+def _flag_value(name: str, value: str) -> str:
+    """A tuning flag's value, canonical where the flag has a canonical form."""
+    if name == gpu_tuning.FLAG:
+        try:
+            return gpu_tuning.canonical(value)
+        except ValueError:
+            return value
+    return value
+
+
 def tuning_of(env: Mapping[str, Any], backend: str | None = None) -> str:
     """The tuning flags set in `env`, canonical: sorted "FLAG=value", space-separated.
 
@@ -105,7 +121,7 @@ def tuning_of(env: Mapping[str, Any], backend: str | None = None) -> str:
             continue
         if backend not in (None, "neuron") and k.startswith("BOLTZ_NEURON_"):
             continue
-        out.append(f"{k}={val}")
+        out.append(f"{k}={_flag_value(k, val)}")
     return " ".join(sorted(out))
 
 
@@ -128,8 +144,9 @@ def _gate_tuning(g: Mapping[str, Any]) -> str:
     """The tuning a gate result covers: `tuning` (top level, or in `acc`), canonical.
 
     A list of "FLAG=value" (a bare FLAG means FLAG=1), a mapping, or a string separated by
-    spaces, commas or semicolons. Absent = untuned. Unlike `tuning_of`, names are not filtered,
-    so a gate naming something else never matches a row.
+    spaces, commas or semicolons (a comma inside a value, as in BOLTZ_FIX_COMPILE=structure,
+    confidence, stays in the value). Absent = untuned. Unlike `tuning_of`, names are not
+    filtered, so a gate naming something else never matches a row.
     """
     spec = g.get("tuning", (g.get("acc") or {}).get("tuning"))
     if not spec:
@@ -138,13 +155,13 @@ def _gate_tuning(g: Mapping[str, Any]) -> str:
         items = [f"{k}={v}" for k, v in spec.items()]
     else:
         text = spec if isinstance(spec, str) else " ".join(map(str, spec))
-        items = text.replace(",", " ").replace(";", " ").split()
+        items = [x for x in _SPEC_SPLIT.split(text) if x]
     out = []
     for item in items:
         k, eq, v = item.partition("=")
-        v = v.strip() if eq else "1"
+        k, v = k.strip(), (v.strip() if eq else "1")
         if v.lower() not in OFF_VALUES:
-            out.append(f"{k.strip()}={v}")
+            out.append(f"{k}={_flag_value(k, v)}")
     return " ".join(sorted(out))
 
 

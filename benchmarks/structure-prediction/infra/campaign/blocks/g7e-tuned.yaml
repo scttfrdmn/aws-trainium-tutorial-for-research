@@ -1,0 +1,143 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# g7e.2xlarge campaign for the like-for-like GPU-tuned rows (#137, #139). The trn2 port-tuned
+# row it is matched against is window 10's (#135): LNC=2 x4, ds=1, 20 CASP14 targets, seeds 0/1.
+# Every row here is g7e.2xlarge x4 under MPS (`--workers 4 --gpu-share`), ds=1, the same 20
+# targets and seeds 0/1, like the published stock g7e row.
+#
+#   rows_gpu_stock         stock Boltz-2 on the same box: the baseline the tuned rows are
+#                          compared against (separates box-to-box variance from tuning)
+#   rows_gpu_skip          the algorithm-level change: the exact null-guidance skip (#139)
+#   rows_gpu_skip_compile  plus the GPU's own platform-level switch: stock Boltz-2's
+#                          compile_structure (torch.compile of the diffusion score model,
+#                          harness.gpu_tuning). Inductor numerics: accuracy-gated.
+#
+# --gpu-compile is `structure` only. Boltz 2.2.1 runs pairformer/msa/template uncompiled at
+# predict whatever their switches say (the harness refuses them), and the confidence module
+# runs once per prediction, so its compile time would buy almost nothing.
+#
+# Check the schedule (from benchmarks/structure-prediction):
+#   python -m harness.campaign run infra/campaign/blocks/g7e-tuned.yaml --dry-run -v \
+#     --start 2026-12-10T00:15:00Z --deadline 2026-12-10T05:30:00Z
+# Launch: see the comment block in infra/campaign/spawn/g7e-tuned.yaml (render + lagotto watch).
+campaign: g7e-tuned
+platform: gpu
+role: g7e
+mode: exclusive
+deadline: ${SP_DEADLINE}             # run.sh passes --deadline (user data DEADLINE=+330m, ttl 6h)
+margin_min: 30
+kill_margin_min: 10
+work: ${SP_WORK:-/home/ubuntu/sp-campaign}
+s3_prefix: ${SP_S3_PREFIX}
+msa_prefix: ${SP_MSA_PREFIX}
+region: ${SP_REGION}
+completion_file: ${SP_COMPLETION_FILE:-/var/tmp/sp-campaign.done}
+
+defaults:
+  backend: gpu
+  workers: 4
+  seeds: [0, 1]
+  ds: [1]
+  retries: 1
+  timeout_s: 1800
+  env:
+    # one inductor/Triton cache for every stage: compile_warm fills it for the timed rows
+    TORCHINDUCTOR_CACHE_DIR: "{work}/inductor_gpu"
+
+x-casp14: &casp14
+  [T1031, T1033, T1064, T1029, T1040, T1049, T1043, T1039, T1027, T1038, T1090, T1074, T1047s1,
+   T1041, T1042, T1070, T1037, T1096, T1094, T1061]
+
+stages:
+  # Inputs, MSAs and weights (the kind's own steps), then: the published row's toolchain, a C
+  # toolchain for Triton, and the MPS daemon the x4 rows share the GPU through.
+  - name: bootstrap
+    kind: bootstrap
+    budget_s: 1800
+    timeout_s: 1800
+    run:
+      # the stock g7e x4 rows' manifest (2026-11-26): torch 2.15.0, Triton 3.9.0, Lightning
+      # 2.5.0, cuEquivariance 0.14.0 (a no-op when run.sh's boltz[cuda]==2.2.1 resolved these)
+      - >-
+        {py} -m pip install -q torch==2.15.0 triton==3.9.0 pytorch-lightning==2.5.0
+        cuequivariance==0.14.0 cuequivariance-torch==0.14.0 cuequivariance-ops-cu12==0.14.0
+        cuequivariance-ops-torch-cu12==0.14.0
+        && {py} -c 'import torch, triton, pytorch_lightning as pl, cuequivariance_torch as cq;
+        print("torch", torch.__version__, "cuda", torch.version.cuda, "triton", triton.__version__,
+        "lightning", pl.__version__, "cueq", cq.__version__, torch.cuda.get_device_name(0))'
+      # Triton builds its launcher with gcc against Python.h (inductor_smoke checks the result)
+      - >-
+        {py} -c 'import os, sys, sysconfig;
+        sys.exit(not os.path.exists(os.path.join(sysconfig.get_paths()["include"], "Python.h")))'
+        || { sudo -n apt-get -o DPkg::Lock::Timeout=600 -qq update
+        && sudo -n apt-get -o DPkg::Lock::Timeout=600 -qq install -y python3-dev build-essential; }
+        || echo "WARNING: no Python.h or gcc; the compile stages will fail"
+      # MPS, as for the published x4 rows; group.json records "mps": true when the pipe exists
+      - >-
+        { pgrep -u "$(id -u)" -x nvidia-cuda-mps-control >/dev/null
+        || { mkdir -p {work}/mps-log && CUDA_MPS_LOG_DIRECTORY={work}/mps-log nvidia-cuda-mps-control -d; }; }
+        && sleep 2 && test -e /tmp/nvidia-mps/control && echo "MPS on"
+        && nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+
+  # Same-box stock baseline first. Its check compares it with the published stock g7e x4
+  # seed-1 group (results/raw/g7e-mw/w4/gpu-lncNone-w4-ds1-s1-ac339c, us-east-2c, 2026-11-26:
+  # model_s T1041 6.433 s, T1037 14.650 s) for the record only (`|| true`, never a stop):
+  # on 2026-12-09 a fresh box's 20-target seed-1 mean was +0.7 % of the published row while
+  # single targets swung -46 % .. +85 % at x4 MPS, so a per-target stop rule tests run-to-run
+  # variance, not drift. The like-for-like ratios use this stage's row.
+  - name: rows_gpu_stock
+    kind: warmbatch
+    groups: [*casp14]
+    args: ["--gpu-share"]
+    budget_s: 1500
+    check: "{py} -m harness.campaign compare --results {out} --tol 0.10 --expect T1041=6.433 T1037=14.650 || true"
+
+  # The algorithm-level row: the same exact skip the trn2 tuned row has (BOLTZ_FIX_SKIP_NULL_GUIDANCE).
+  - name: rows_gpu_skip
+    kind: warmbatch
+    groups: [*casp14]
+    args: ["--gpu-share", "--skip-null-guidance"]
+    budget_s: 1200
+
+  # inductor + Triton on this box (a tiny compiled kernel against eager), before any compile row
+  - name: inductor_smoke
+    kind: shell
+    budget_s: 600
+    timeout_s: 600
+    retries: 0
+    run:
+      - >-
+        {py} -c 'import torch; g = lambda x: torch.nn.functional.gelu(x) * 2.0;
+        f = torch.compile(g, dynamic=False); x = torch.randn(4096, device="cuda");
+        print("inductor ok, max |compiled - eager|", (f(x) - g(x)).abs().max().item())'
+
+  # One untimed pass that compiles every shape into TORCHINDUCTOR_CACHE_DIR, so the timed rows'
+  # first occurrences load cached graphs instead of running 4 parallel inductor compiles on
+  # 8 vCPUs next to other workers' timed passes. --accuracy-only: never a cost-table row. Each
+  # target's wall_cold_s here is its compile cost (the extra compile time of the tuned row).
+  - name: compile_warm
+    kind: warmbatch
+    groups: [*casp14]
+    seeds: [0]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure", "--accuracy-only"]
+    budget_s: 4500
+    timeout_s: 4500
+    retries: 0
+
+  # The GPU-tuned row: the skip plus stock Boltz's compile_structure.
+  - name: rows_gpu_skip_compile
+    kind: warmbatch
+    groups: [*casp14]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure"]
+    budget_s: 2400
+    timeout_s: 3600
+
+  # Optional, last: seeds 2-5 of the compiled row for accuracy only (#137: seeds 0-5 for
+  # accuracy). The window-10 trn2 tuned gate used seeds 0-1 (gate-cal --acc-seeds 0 1 matches it).
+  - name: acc_gpu_skip_compile
+    kind: warmbatch
+    groups: [*casp14]
+    seeds: [2, 3, 4, 5]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure"]
+    budget_s: 2700

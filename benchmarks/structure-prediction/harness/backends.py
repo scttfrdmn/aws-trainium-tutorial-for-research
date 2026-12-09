@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from harness import pins
+from harness import gpu_tuning, pins
 
 PY = sys.executable
 
@@ -50,6 +50,8 @@ class RunConfig:
     variant: str | None = None
     # opt-in, exact: contact guidance off without contacts or forced templates (tuned rows, #139)
     skip_null_guidance: bool = False
+    # gpu only, opt-in: stock Boltz's own torch.compile switches, e.g. "structure" (#137)
+    gpu_compile: str | None = None
     # cpu only: intra-op threads per worker and the cores it is pinned to (taskset list)
     threads: int | None = None
     cpu_cores: str | None = None
@@ -87,16 +89,38 @@ SKIP_NULL_GUIDANCE_FLAG = {
 }
 
 
+def gpu_compile_value(backend: str, value: str | None) -> str | None:
+    """The canonical BOLTZ_FIX_COMPILE value for --gpu-compile (None when not asked for).
+
+    GPU only: the CPU oracle stays stock, and boltz-neuron compiles its own score model.
+    """
+    if value is None:
+        return None
+    if backend != "gpu":
+        raise ConfigError(
+            "--gpu-compile is for the gpu backend (stock Boltz on CUDA); the CPU oracle "
+            "stays stock, and boltz-neuron compiles its own score model"
+        )
+    try:
+        return gpu_tuning.canonical(value)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+
+
 def tuning_env(c: RunConfig) -> dict[str, str]:
     """The opt-in tuning flags this run sets (empty: the port / Boltz as published)."""
-    if not c.skip_null_guidance:
-        return {}
-    if c.backend not in SKIP_NULL_GUIDANCE_FLAG:
-        raise ConfigError(
-            "--skip-null-guidance is for the neuron and gpu backends "
-            "(the CPU oracle and openfold-trt stay stock)"
-        )
-    return {SKIP_NULL_GUIDANCE_FLAG[c.backend]: "1"}
+    env: dict[str, str] = {}
+    if c.skip_null_guidance:
+        if c.backend not in SKIP_NULL_GUIDANCE_FLAG:
+            raise ConfigError(
+                "--skip-null-guidance is for the neuron and gpu backends "
+                "(the CPU oracle and openfold-trt stay stock)"
+            )
+        env[SKIP_NULL_GUIDANCE_FLAG[c.backend]] = "1"
+    compile_value = gpu_compile_value(c.backend, c.gpu_compile)
+    if compile_value is not None:
+        env[gpu_tuning.FLAG] = compile_value
+    return env
 
 
 def _boltz_args(c: RunConfig) -> list[str]:
