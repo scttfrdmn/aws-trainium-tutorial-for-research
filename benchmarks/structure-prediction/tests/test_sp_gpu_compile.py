@@ -10,8 +10,10 @@ import functools
 import inspect
 import json
 from collections import OrderedDict
+from pathlib import Path
 
 import pytest
+import yaml
 from test_sp_null_guidance import _recording_manifest
 from test_sp_warmbatch import TARGETS, fake_exec, inputs
 
@@ -472,3 +474,78 @@ def test_stock_score_model_traces_once_per_shape():
                 graphs.append(counters["stats"]["unique_graphs"])
     assert graphs == [1, 1, 2, 2]
     assert not counters["graph_break"]
+
+
+# ---------------------------------------------------------------- the g7e campaign (#137)
+CAMPAIGN = Path(__file__).resolve().parents[1] / "infra" / "campaign"
+# lagotto's accepted spawn-config keys (lagotto README, spawn-config-keys block)
+LAGOTTO_KEYS = {
+    "name", "instance_type", "region", "ami", "spot", "ttl", "idle_timeout", "on_complete",
+    "pre_stop", "pre_stop_timeout", "completion_file", "command", "user_data", "user_data_file",
+    "iam_policy", "iam_role", "iam_policy_file", "iam_policy_document", "volume_size",
+    "reservation_id", "capacity_block", "spot_max_price", "cost_limit", "key_name",
+    "session_timeout", "tags",
+}  # fmt: skip
+
+
+def test_g7e_tuned_block_matches_the_trn2_rows():
+    from harness import campaign
+
+    c = campaign.load(CAMPAIGN / "blocks" / "g7e-tuned.yaml", {"deadline": "+6h"})
+    assert c.platform == "gpu" and c.mode == "exclusive" and not c.placeholders
+    st = {s.name: s for s in c.stages}
+    order = list(st)
+    assert order[:2] == ["bootstrap", "drift_check"]
+    # the tuned rows land before the optional stock re-baseline
+    assert (
+        order.index("rows_gpu_skip")
+        < order.index("rows_gpu_skip_compile")
+        < order.index("rows_gpu_stock")
+    )
+    rows = ("drift_check", "rows_gpu_skip", "compile_warm", "rows_gpu_skip_compile",
+            "rows_gpu_stock", "acc_gpu_skip_compile")  # fmt: skip
+    for name in rows:  # x4 under MPS, ds=1, the 20 CASP14 targets in one group
+        s = st[name]
+        assert s.kind == "warmbatch" and s.workers == 4 and s.ds == [1]
+        assert "--gpu-share" in s.args and [len(g) for g in s.groups] == [20]
+        if "--gpu-compile" in s.args:
+            assert G.parse(s.args[s.args.index("--gpu-compile") + 1]) == ("structure",)
+    for name in ("rows_gpu_skip", "rows_gpu_skip_compile", "rows_gpu_stock"):
+        assert st[name].seeds == [0, 1] and "--accuracy-only" not in st[name].args
+    assert "--skip-null-guidance" in st["rows_gpu_skip_compile"].args
+    assert "--accuracy-only" in st["compile_warm"].args  # never a cost-table row
+    d = st["drift_check"]
+    assert d.on_fail == "stop" and d.seeds == [1] and d.args == ["--gpu-share"]
+    assert "--tol 0.10 --expect T1041=6.433 T1037=14.650" in d.check
+    assert c.stages[0].env["TORCHINDUCTOR_CACHE_DIR"] == "{work}/inductor_gpu"
+
+
+def test_g7e_tuned_spawn_config_renders(capsys):
+    from harness import campaign
+
+    path = CAMPAIGN / "spawn" / "g7e-tuned.yaml"
+    body = "\n".join(ln.split("#", 1)[0] for ln in path.read_text().splitlines())
+    names = set(campaign.PLACEHOLDER_TOKEN.findall(body))
+    assert names == {"REGION", "GPU_DLAMI_AMI_ID", "RENDERED_USERDATA"}
+    sets = [
+        "REGION=us-east-2",
+        "GPU_DLAMI_AMI_ID=ami-0123",
+        "RENDERED_USERDATA=/x/ud.sh",
+    ]
+    assert campaign.main(["render", "--template", str(path), "--set", *sets]) == 0
+    doc = yaml.safe_load(capsys.readouterr().out)
+    assert set(doc) <= LAGOTTO_KEYS, set(doc) - LAGOTTO_KEYS
+    assert (doc["on_complete"], doc["ttl"]) == ("terminate", "6h")
+    assert doc["completion_file"] == "/var/tmp/sp-campaign.done"
+    assert (doc["region"], doc["ami"], doc["volume_size"]) == (
+        "us-east-2",
+        "ami-0123",
+        200,
+    )
+    pol = json.loads(doc["iam_policy_document"])
+    res = set()
+    for statement in pol["Statement"]:
+        r = statement["Resource"]
+        res |= {r} if isinstance(r, str) else set(r)
+    bucket = "arn:aws:s3:::sp-structure-prediction-uw2-a4269e"
+    assert {bucket, f"{bucket}/sp/*"} <= res and "arn:aws:s3:::*" not in res

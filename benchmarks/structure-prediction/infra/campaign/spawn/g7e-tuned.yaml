@@ -1,0 +1,71 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# lagotto spawn-config for the like-for-like GPU-tuned campaign (#137, #139):
+# infra/campaign/blocks/g7e-tuned.yaml on one g7e.2xlarge, on demand, terminated on completion.
+# The instance type comes from the watch; the bucket policy is inline (prefix sp of the project
+# bucket). Left to fill at launch: the region, its AMI and the rendered user data.
+#
+# Render (from benchmarks/structure-prediction, scratch under ~/.xtmp). HARNESS_SHA must be a
+# pushed commit with this file and harness/gpu_tuning.py. REGION in the user data is the
+# bucket's (us-west-2, for the aws s3 calls) wherever the box lands; DEADLINE is ttl 6h - 30m.
+#   D=~/.xtmp/sp-g7e-tuned && mkdir -p $D
+#   python -m harness.campaign render --set BLOCK=g7e-tuned HARNESS_SHA=$(git rev-parse HEAD) \
+#     FORK_REF=- PLATFORM=gpu ROLE=g7e REGION=us-west-2 DEADLINE=+330m \
+#     S3_PREFIX=s3://sp-structure-prediction-uw2-a4269e/sp NEFF_PREFIX= \
+#     MSA_PREFIX=s3://sp-structure-prediction-uw2-a4269e/sp/msas SHUTDOWN=0 > $D/userdata.sh
+#   for R in us-east-2 us-west-2 us-east-1; do
+#     AMI=$(aws ssm get-parameter --region $R --query Parameter.Value --output text \
+#       --name /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id)
+#     python -m harness.campaign render --template infra/campaign/spawn/g7e-tuned.yaml \
+#       --set REGION=$R GPU_DLAMI_AMI_ID=$AMI RENDERED_USERDATA=$D/userdata.sh > $D/spawn-$R.yaml
+#   done
+# Watch, one member per region in one group (the first to land wins, the others are cancelled).
+# AMI IDs are regional, and lagotto sets the matched region but launches the config's AMI as
+# is, so a single `--regions us-east-2,us-west-2,us-east-1` watch would fail outside the AMI's
+# region:
+#   for R in us-east-2 us-west-2 us-east-1; do
+#     lagotto watch "g7e.2xlarge" --action spawn --spawn-config $D/spawn-$R.yaml --ttl 48h \
+#       --regions $R --group sp-g7e-tuned
+#   done
+name: sp-g7e-tuned
+region: <REGION>
+ami: <GPU_DLAMI_AMI_ID>              # SSM .../base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id (infra/hosts.yaml g7e)
+ttl: 6h                              # campaign budget 4 h 15 m + setup; deadline +330m
+on_complete: terminate
+completion_file: /var/tmp/sp-campaign.done
+volume_size: 200                     # root EBS: venv, Boltz weights, inductor cache, results
+user_data_file: <RENDERED_USERDATA>
+iam_policy_document: |
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "ListTheCampaignPrefix",
+        "Effect": "Allow",
+        "Action": "s3:ListBucket",
+        "Resource": "arn:aws:s3:::sp-structure-prediction-uw2-a4269e",
+        "Condition": {"StringLike": {"s3:prefix": ["sp", "sp/*"]}}
+      },
+      {
+        "Sid": "ReadWriteTheCampaignPrefix",
+        "Effect": "Allow",
+        "Action": ["s3:GetObject", "s3:PutObject"],
+        "Resource": "arn:aws:s3:::sp-structure-prediction-uw2-a4269e/sp/*"
+      },
+      {
+        "Sid": "ManifestPrices",
+        "Effect": "Allow",
+        "Action": [
+          "pricing:GetProducts",
+          "ec2:DescribeSpotPriceHistory",
+          "ec2:DescribeCapacityBlockOfferings"
+        ],
+        "Resource": "*"
+      }
+    ]
+  }
+tags:
+  Project: structure-prediction
+  Phase: B
+  Role: g7e-tuned
