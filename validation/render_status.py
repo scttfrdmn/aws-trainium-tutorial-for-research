@@ -28,12 +28,16 @@ def _load_results() -> dict[str, list[dict]]:
     """Load all result artifacts, grouped by registry key (``registry.canonical_key``).
 
     An entry may have MORE than one artifact -- one per instance it was validated on (e.g.
-    trn1.2xlarge and trn2.3xlarge) or per seed. Each key maps to a list of its results, sorted by
-    instance type so the rendered rows are stable. Artifacts from before #121 map onto today's keys.
+    trn1.2xlarge and trn2.3xlarge), per seed, or per Neuron release. Each key maps to a list of its
+    results, sorted by instance, Neuron version and seed so the rendered rows are stable. Artifacts
+    from before #121 map onto today's keys.
+
+    Artifact names don't carry the Neuron version, so each hardware run's artifacts are kept in their
+    own subdirectory (``results/<run-id>/``; searched recursively) to keep every release's rows.
     """
     results: dict[str, list[dict]] = {}
     if RESULTS_DIR.is_dir():
-        for path in sorted(RESULTS_DIR.glob("*.json")):
+        for path in sorted(RESULTS_DIR.rglob("*.json")):
             try:
                 data = json.loads(path.read_text())
             except (OSError, json.JSONDecodeError):
@@ -46,10 +50,31 @@ def _load_results() -> dict[str, list[dict]]:
         rows.sort(
             key=lambda d: (
                 d.get("instance_type") or "",
+                _neuron_version(d),
                 -1 if d.get("seed") is None else d["seed"],
             )
         )
     return results
+
+
+def _neuron_version(d: dict) -> str:
+    """The Neuron version an artifact recorded ("" if none).
+
+    It is the ``neuron-ls`` version, i.e. the aws-neuronx-tools package (e.g. 2.34.29 in Neuron SDK
+    2.34.0), stored under ``versions.neuron_sdk`` for historical reasons.
+    """
+    return (d.get("versions") or {}).get("neuron_sdk") or ""
+
+
+def _version_key(v: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in v.split(".") if p.isdigit())
+
+
+def _latest_release(results: dict[str, list[dict]], examples) -> str:
+    """The newest Neuron (tools) version among these entries' artifacts ("" if none recorded)."""
+    seen = {_neuron_version(r) for ex in examples for r in results.get(ex.key, [])}
+    seen.discard("")
+    return max(seen, key=_version_key) if seen else ""
 
 
 def _rows_for(results: dict[str, list[dict]], ex) -> list[dict]:
@@ -58,7 +83,7 @@ def _rows_for(results: dict[str, list[dict]], ex) -> list[dict]:
 
 
 _TABLE_HEADER = (
-    "| Example | Status | Instance | Neuron SDK | torch-neuronx | Key metric | Wall clock | Commit | When |",
+    "| Example | Status | Instance | Neuron tools | torch-neuronx | Key metric | Wall clock | Commit | When |",
     "|---------|--------|----------|-----------|---------------|-----------|-----------|--------|------|",
 )
 
@@ -67,20 +92,21 @@ def _group_rows(rows: list[dict]) -> list[list[dict]]:
     """Split one entry's artifacts into display groups, preserving their order.
 
     Every unseeded artifact is its own group (one row, exactly as before seed sweeps). Seeded
-    artifacts (``seed`` set) on the same instance form a single group, placed where the first of
-    them appears, so a sweep renders as one aggregated row per instance.
+    artifacts (``seed`` set) on the same instance and Neuron version form a single group, placed
+    where the first of them appears, so a sweep renders as one aggregated row per instance and
+    release (a 2.33 sweep and a 2.34 sweep stay separate rows).
     """
     groups: list[list[dict]] = []
-    seeded: dict[str | None, list[dict]] = {}
+    seeded: dict[tuple[str | None, str], list[dict]] = {}
     for r in rows:
         if r.get("seed") is None:
             groups.append([r])
             continue
-        inst = r.get("instance_type")
-        if inst not in seeded:
-            seeded[inst] = []
-            groups.append(seeded[inst])
-        seeded[inst].append(r)
+        k = (r.get("instance_type"), _neuron_version(r))
+        if k not in seeded:
+            seeded[k] = []
+            groups.append(seeded[k])
+        seeded[k].append(r)
     return groups
 
 
@@ -266,6 +292,21 @@ def render(clock: str | None = None) -> str:
     if multi:
         cov += f" ({multi} validated on more than one instance — one row each below.)"
     lines.append(cov)
+    latest = _latest_release(results, registry.EXAMPLES)
+    if latest:
+        on_latest = [
+            ex
+            for ex in registry.EXAMPLES
+            if _passed_on_any(
+                [r for r in _rows_for(results, ex) if _neuron_version(r) == latest], ex
+            )
+        ]
+        failing = [ex.key for ex in registry.EXAMPLES if ex not in on_latest]
+        line = f"On the latest Neuron release run (tools {latest}): {len(on_latest)}/{total} pass."
+        if failing:
+            line += f" Not passing there: {', '.join(f'`{k}`' for k in failing)}."
+        lines.append("")
+        lines.append(line)
     lines.append("")
     lines.extend(_TABLE_HEADER)
     for ex in registry.EXAMPLES:
@@ -367,7 +408,16 @@ def render(clock: str | None = None) -> str:
             "registry `default_seeds` is not counted as validated."
         )
     lines.append("")
-    lines.append("Artifacts: `validation/results/*.json` · Logs: `validation/logs/`")
+    lines.append(
+        "- **Neuron tools** is the `neuron-ls` (aws-neuronx-tools) version the run recorded, not "
+        "the SDK release number: 2.33.38 is from a Neuron 2.33 DLAMI, 2.34.29 ships in Neuron "
+        "SDK 2.34.0."
+    )
+    lines.append("")
+    lines.append(
+        "Artifacts: `validation/results/**/*.json` (one subdirectory per hardware run) · "
+        "Logs: `validation/logs/`"
+    )
     lines.append("")
     return "\n".join(lines)
 

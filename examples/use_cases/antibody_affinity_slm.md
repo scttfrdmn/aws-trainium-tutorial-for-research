@@ -86,8 +86,15 @@ sweep whose mean passes exits 0 even when single seeds miss.
 
 ### TorchNeuron (default path)
 
-✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33.38, torch-neuronx 2.14.3, fp32;
-2.34 re-run pending): **Spearman 0.430 ± 0.091**, passing the 0.40 mean gate (seeds 1–5: 0.297,
+❌ **On Neuron 2.34 it misses the mean gate.** On `trn2.3xlarge` (torch-neuronx 2.14.3.1, fp32,
+2026-12-09) seeds 1–5 gave Spearman 0.333, 0.387, 0.419, 0.396 and 0.372: a mean of **0.381 ± 0.032**,
+below 0.40. Rerunning all five with `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` (2.33's eager-indexing
+behaviour) reproduced every seed exactly, so 2.34's dynamic NKI kernels aren't the cause. 2.34's
+random streams differ from 2.33's, so each seed is a new draw from a task with wide seed-to-seed
+spread; a wider sweep is the next step ([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). The gate stays at 0.40.
+
+✅ **On Neuron 2.33 it passed on a 5-seed mean** (`trn2.3xlarge`, torch-neuronx 2.14.3, fp32):
+**Spearman 0.430 ± 0.091**, passing the 0.40 mean gate (seeds 1–5: 0.297,
 0.479, 0.487, 0.375, 0.513; two seeds miss 0.40 on their own, which is why the gate is a mean). The
 harness sweep on 2026-12-01 reproduced the earlier manual run (issue #24) seed for seed. See
 [`/VALIDATED.md`](../../VALIDATED.md). To rerun on a Trn2 instance, in the TorchNeuron venv:
@@ -104,10 +111,10 @@ the compiler.)
 ### Optional: PyTorch/XLA
 
 > **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
-> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
+> Neuron 2.33) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
-✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33.38, torch-neuronx 2.9): **Spearman
-0.41 ± 0.12**, passing the 0.40 mean gate. Single-seed runs on 2.33.38 gave 0.474 (`trn1.2xlarge`) and
+✅ **Validated on a 5-seed mean** on `trn2.3xlarge` (Neuron 2.33, torch-neuronx 2.9): **Spearman
+0.41 ± 0.12**, passing the 0.40 mean gate. Single-seed runs on Neuron 2.33 gave 0.474 (`trn1.2xlarge`) and
 0.387 (`trn2.3xlarge`), which is the seed variance above.
 
 Earlier single-seed runs on `trn1.2xlarge` (Neuron 2.30 and 2.31.15, torch 2.9.1, ESM-2 t6 8M, 8

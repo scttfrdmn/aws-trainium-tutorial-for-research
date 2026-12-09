@@ -24,7 +24,7 @@ public docs are thin, this chapter says so rather than inventing behavior.
 > tools differ: TorchNeuron uses stock PyTorch's `TORCH_LOGS` and `torch._dynamo`
 > counters; PyTorch/XLA has its own profiler and `metrics_report()`. XLA-only material sits under
 > **"Optional: PyTorch/XLA"** labels. AWS hasn't supported PyTorch/XLA for training since Neuron
-> 2.30: it still works (validated here on 2.33.38) but gets no fixes, so its tools are for Trn1 and
+> 2.30: it still works (validated here on Neuron 2.33) but gets no fixes, so its tools are for Trn1 and
 > the libraries that still need XLA.
 
 ---

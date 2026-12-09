@@ -1,7 +1,8 @@
 # Biomedical NER on Trainium — fine-tuning a disease tagger
 
-**Status:** ✅ **hardware-validated on TorchNeuron** (the default path) on `trn2.3xlarge` (Neuron SDK
-2.33.38, torch-neuronx 2.14.3; 2.34 re-run pending): `eval_f1 = 0.850 ± 0.005` over 4 seeds. Also ✅
+**Status:** ✅ **hardware-validated on TorchNeuron** (the default path) on `trn2.3xlarge`: on Neuron
+2.34 (torch-neuronx 2.14.3.1, 2026-12-09) `eval_f1 = 0.850` in 141 s, and on Neuron 2.33
+(torch-neuronx 2.14.3) `eval_f1 = 0.850 ± 0.005` over 4 seeds. Also ✅
 on the optional PyTorch/XLA path (torch-neuronx 2.9) on `trn1.2xlarge` and `trn2.3xlarge`,
 `eval_f1 ≈ 0.85`. See [`/VALIDATED.md`](../../VALIDATED.md) for the captured provenance records.
 
@@ -129,7 +130,10 @@ so multi-entity corpora (genes, chemicals, drugs) work without code changes.
 
 ## Hardware verification log
 
-### TorchNeuron (default path; trn2.3xlarge, Neuron 2.33.38 / torch-neuronx 2.14.3)
+### TorchNeuron (default path; trn2.3xlarge, Neuron 2.33 / torch-neuronx 2.14.3)
+
+On Neuron 2.34 (torch-neuronx 2.14.3.1) the harness run gave `eval_f1 = 0.8502` in 141 s
+(2026-12-09). The runs below are from 2.33.
 
 | Run | Result |
 |---|---|
@@ -143,11 +147,12 @@ runs append `#s<seed>`), rendered into [`/VALIDATED.md`](../../VALIDATED.md).
 ### Optional: PyTorch/XLA (trn1.2xlarge, Neuron 2.30.10 / torch-neuronx 2.9 / transformers 5.12.1)
 
 > **Unsupported by AWS for training since Neuron 2.30.** This path still works (validated on
-> 2.33.38) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
+> Neuron 2.33) but gets no fixes, and Trn1 has no AWS-supported training path on current Neuron.
 
-> **Re-confirmed on Neuron 2.31.13 and 2.33.38.** On 2.31.13 (torch-neuronx 2.9.0.2.15, neuronx-cc
-> 2.26.6360, transformers 5.13.0, 2026-07-09) it reached **eval_f1 0.8467**, statistically identical
-> to the 2.30 run below, and on 2.33.38 (trn1.2xlarge) 0.8480. The XLA stack carries over unchanged,
+> **Re-confirmed on Neuron 2.31 and 2.33** (`neuron-ls` tools 2.31.13 and 2.33.38). On 2.31
+> (torch-neuronx 2.9.0.2.15, neuronx-cc 2.26.6360, transformers 5.13.0, 2026-07-09) it reached
+> **eval_f1 0.8467**, statistically identical to the 2.30 run below, and on 2.33 (trn1.2xlarge)
+> 0.8480. The XLA stack carries over unchanged,
 > and Neuron 2.34 ships no new XLA build (torch-neuronx 2.9.0.2.15.32035, the same since 2.31.1).
 > The detailed bf16/compile findings below were first captured on 2.30.10 and remain valid for the
 > XLA path.
@@ -176,5 +181,4 @@ XLA runs write `validation/results/examples.use_cases.biomedical_ner+ner_biomedi
 
 Every number above is from a captured provenance artifact or a recorded run on the listed instance +
 SDK — not typed by hand. TorchNeuron is still AWS public beta in Neuron 2.34; the TorchNeuron numbers
-above are from 2.33.38, and the 2.34 re-run is pending. Re-run the harness after an SDK bump to
-refresh them.
+above name the SDK they ran on (2.34 or 2.33). Re-run the harness after an SDK bump to refresh them.

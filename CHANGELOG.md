@@ -10,6 +10,41 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Validated (Neuron 2.34 on trn2.3xlarge: 6 of 7 TorchNeuron examples, #147, #25)
+- **The run:** harness run `tn-2.34-20261209T1800Z` on the SDK 2.34.0 DLAMI, with torch-neuronx
+  2.14.3.1, neuronx-cc 2.29.16866.0 and commit ab4a6a5, on 2026-12-09, in the trnsci window. Every
+  artifact records `backend: neuron`. Results:
+  - NER: eval_f1 0.850, 141 s
+  - satellite: 0.75, 58 s
+  - cv spike, compiled: ViT/CNN 2.97, 218 s
+  - distill: 0.589, 131 s
+  - crystal: inv_ppl 0.5766, 131 s
+  - smoke check: passed
+- **New: `serve_ner` validated (#25).**
+  - Fidelity 0.999999 against CPU fp32.
+  - `torch.compile` p50 is 2.8 ms at batch 1 and 7.9 ms at batch 8, against 14.9 ms and 26.9 ms
+    eager.
+  - The first compiled call takes about 21 s.
+- **antibody_affinity_slm misses its mean gate on 2.34** (#155).
+  - Mean Spearman 0.381 ± 0.032 against 0.430 on 2.33. Rerunning with
+    `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` (run `tn-2.34-20261209T1852Z-antibody-ab`) reproduced
+    every seed exactly, so the dynamic kernels aren't the cause.
+  - The likely cause is 2.34's new random streams on a task with wide seed spread; a wider sweep is
+    next. The gate is unchanged.
+- **aws-neuron-sdk#1444 still reproduces on neuronx-cc 2.29.** It's the same segfault in
+  `Tensorizer/TensorInitialization`, from a CPU-only compile on the 2.34 DLAMI. The follow-up is
+  posted upstream with logs; our #23 stays blocked.
+- **PyTorch/XLA wasn't rerun.** It's unsupported for training, and its rows stay on Neuron 2.33.
+- **VALIDATED.md provenance fixes:**
+  - Each hardware run's artifacts live in their own `validation/results/<run-id>/`, read
+    recursively, so a new release no longer overwrites the last one's history.
+  - Seed sweeps group by instance and Neuron version.
+  - The column formerly labelled "Neuron SDK" was always the `neuron-ls` tools version (2.33.38 on
+    a 2.33 DLAMI, 2.34.29 in SDK 2.34.0). It's now labelled "Neuron tools", and the docs say
+    "Neuron 2.33" instead of "Neuron SDK 2.33.38".
+  - A new line states the latest release's pass count next to the overall coverage: 7/7 overall,
+    6/7 on 2.34.
+
 ### Added (Trn2/Trn3 serving path on TorchNeuron, #25)
 - **`examples/use_cases/serve_ner.py`** serves the NER token classifier (`bert-base-cased`, NCBI
   labels) on Trn2/Trn3 with TorchNeuron, in eager mode and with `torch.compile(backend="neuron")`.

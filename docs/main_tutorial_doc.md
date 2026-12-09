@@ -189,7 +189,7 @@ point the validation harness at a block.
 it's usually available. TorchNeuron doesn't run on Trn1, so there you use the optional
 [PyTorch/XLA path](#optional-pytorchxla-trn1-and-libraries-that-need-it); the examples' default
 `device="auto"` picks it on its own. The XLA path is validated 6/6, on trn1.2xlarge and
-trn2.3xlarge, on Neuron 2.33.38 ([`VALIDATED.md`](../VALIDATED.md) lists which instance each
+trn2.3xlarge, on Neuron 2.33 ([`VALIDATED.md`](../VALIDATED.md) lists which instance each
 example passed on). Know what you're choosing: AWS hasn't supported PyTorch/XLA for training since
 Neuron 2.30. It still works but gets no fixes, and Trn1 has no AWS-supported training path on
 current Neuron. Launch one with `--instance-type trn1.2xlarge`; the script then picks the PyTorch
@@ -266,10 +266,10 @@ that runs on both backends from one script.
 ### Running on TorchNeuron
 
 > **Validated on Trn2.** The smoke check below (eager and `torch.compile`) passed on a real
-> `trn2.3xlarge` (Neuron 2.33.38, `torch-neuronx 2.14.3.0.1`), and so did the TorchNeuron defaults
-> of all 6 single-device examples; see [`VALIDATED.md`](../VALIDATED.md). Neuron 2.34
-> (`torch-neuronx` 2.14.3.1) hasn't been run on hardware here yet, so each measurement below names
-> the SDK it ran on; [best practices](trainium_development_best_practices.md#what-changed-in-neuron-234)
+> `trn2.3xlarge` on Neuron 2.34 (`torch-neuronx` 2.14.3.1) and 2.33 (`torch-neuronx` 2.14.3.0.1).
+> On 2.34, 6 of the 7 TorchNeuron examples pass, including the serving example; antibody misses
+> its mean gate there (#155). See [`VALIDATED.md`](../VALIDATED.md). Most measurements below were
+> taken on 2.33 and name the SDK they ran on; [best practices](trainium_development_best_practices.md#what-changed-in-neuron-234)
 > lists what 2.34 changes. The setup commands come from AWS's
 > [TorchNeuron quickstart](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/get-started/quickstart-torch-neuron.html)
 > as of 2.34, so check it for changes. TorchNeuron is an AWS **public beta** and runs on **Trn2/Trn3
@@ -378,7 +378,7 @@ page (AWS's own positioning of the two paths).
 
 > **Not supported by AWS for training.** AWS
 > [no longer supports PyTorch/XLA for training](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/about-neuron/announcements/neuron2.x/announce-no-support-pytorch-xla-training.html),
-> starting with Neuron 2.30. It still works (validated here on Neuron 2.33.38) but gets no fixes.
+> starting with Neuron 2.30. It still works (validated here on Neuron 2.33) but gets no fixes.
 > TorchNeuron is Trn2/Trn3 only, so Trn1 has no AWS-supported training path on current Neuron.
 
 PyTorch/XLA (`torch-neuronx` 2.9 on PyTorch 2.9, the last XLA release; the same 2.9.0.2.15 build
@@ -647,7 +647,7 @@ the [Qwen3 LoRA example](../examples/use_cases/qwen3_lora_finetune.py)).
 #### Optional: the PyTorch/XLA version (Trn1, and libraries that need it)
 
 AWS hasn't supported PyTorch/XLA for training since Neuron 2.30: it still works (validated here on
-2.33.38) but gets no fixes. The XLA-era sketch below is **illustrative and not validated**: check
+Neuron 2.33) but gets no fixes. The XLA-era sketch below is **illustrative and not validated**: check
 each `NEURON_CC_FLAGS` flag against `neuronx-cc --help` on your DLAMI before using it. The validated
 XLA DDP path is `DDP_DEVICE=xla` in the same `data_parallel_ner.py` (eval_f1 0.826).
 
@@ -750,7 +750,7 @@ This is very different from eager CUDA execution, where every op already has a p
 ### How to tame it on PyTorch/XLA (optional path)
 
 AWS hasn't supported PyTorch/XLA for training since Neuron 2.30; it still works (validated here on
-2.33.38) but gets no fixes.
+Neuron 2.33) but gets no fixes.
 
 1. **Use the persistent compile cache.** Point `NEURON_COMPILE_CACHE_URL` at a local dir or an S3
    bucket so compiled NEFFs are reused across runs and across nodes:
@@ -889,4 +889,4 @@ The future of academic ML research is cost-efficient, and AWS ML chips provide t
 ---
 
 *Last Updated: December 6, 2026*
-*Tutorial Version: 0.1.0 — targets Neuron SDK 2.34.0 (hardware results so far are from 2.33.38): TorchNeuron (`torch-neuronx` 2.14, PyTorch 2.14) by default; PyTorch/XLA (PyTorch 2.9) optional*
+*Tutorial Version: 0.1.0 — targets Neuron SDK 2.34.0 (hardware results are from Neuron 2.34 and 2.33): TorchNeuron (`torch-neuronx` 2.14, PyTorch 2.14) by default; PyTorch/XLA (PyTorch 2.9) optional*

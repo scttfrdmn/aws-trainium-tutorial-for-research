@@ -9,12 +9,14 @@
 
 A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This tutorial provides what researchers and organizations need to leverage AWS Neuron hardware for cost-effective ML research and production deployment.
 
-> ✅ **Hardware-validated on real Trainium.** On the default path, **TorchNeuron**, **all 6
-> single-device examples are auto-validated on `trn2.3xlarge`** (Neuron SDK 2.33.38, torch-neuronx
-> 2.14.3.0.1; the 2.34 re-run is pending), each with a captured provenance artifact
-> (`antibody_affinity_slm` on its 5-seed mean, Spearman 0.430±0.091). The new serving example,
-> [`serve_ner`](examples/use_cases/serve_ner.md), is pending its first hardware run. On the
-> optional **PyTorch/XLA** path (torch-neuronx 2.9.0.2.15, also on Neuron 2.33.38) **all 6 are
+> ✅ **Hardware-validated on real Trainium.** On the default path, **TorchNeuron**, on
+> `trn2.3xlarge` with **Neuron 2.34** (`torch-neuronx` 2.14.3.1, run 2026-12-09), **6 of the 7
+> single-device examples pass**, each with a captured provenance artifact. That includes the new
+> serving example, [`serve_ner`](examples/use_cases/serve_ner.md). The seventh,
+> `antibody_affinity_slm`, passed its 5-seed mean gate on Neuron 2.33 (Spearman 0.430±0.091) but
+> misses it on 2.34 (0.381±0.032;
+> [#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). On the
+> optional **PyTorch/XLA** path (torch-neuronx 2.9.0.2.15, on Neuron 2.33) **all 6 are
 > validated** across `trn1.2xlarge` and `trn2.3xlarge`. The **multi-process examples** (`qwen3_lora`,
 > `ddp_ner`, `tp_full_finetune`) are validated by manual `torchrun` launch: `ddp_ner` runs native DDP
 > on TorchNeuron, and the two optimum-neuron examples are XLA-only. See [`VALIDATED.md`](VALIDATED.md).
@@ -45,7 +47,7 @@ A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This
 >   [Running on TorchNeuron](docs/main_tutorial_doc.md#running-on-torchneuron).
 > - **PyTorch/XLA is optional** (`torch_xla`, `xm.xla_device()`, `xm.mark_step()`; the same
 >   `torch-neuronx 2.9.0.2.15` build from 2.31 through 2.34). **AWS no longer supports it for training**
->   (since Neuron 2.30): it still works, and is validated here on Neuron 2.33.38, but it gets no fixes.
+>   (since Neuron 2.30): it still works, and is validated here on Neuron 2.33, but it gets no fixes.
 >   Select it with `device="xla"` (or an example's env override, e.g. `NER_DEVICE=xla`). It's the only
 >   path on **Trn1**, so Trn1 has no AWS-supported training path on current Neuron. It's still required
 >   by the optimum-neuron examples (`qwen3_lora`, `tp_full_finetune`), the Inf2 serving step of the
