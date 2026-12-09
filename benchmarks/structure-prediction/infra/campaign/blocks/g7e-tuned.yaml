@@ -6,11 +6,12 @@
 # Every row here is g7e.2xlarge x4 under MPS (`--workers 4 --gpu-share`), ds=1, the same 20
 # targets and seeds 0/1, like the published stock g7e row.
 #
+#   rows_gpu_stock         stock Boltz-2 on the same box: the baseline the tuned rows are
+#                          compared against (separates box-to-box variance from tuning)
 #   rows_gpu_skip          the algorithm-level change: the exact null-guidance skip (#139)
 #   rows_gpu_skip_compile  plus the GPU's own platform-level switch: stock Boltz-2's
 #                          compile_structure (torch.compile of the diffusion score model,
 #                          harness.gpu_tuning). Inductor numerics: accuracy-gated.
-#   rows_gpu_stock         optional re-baseline on the same box (separates box variance)
 #
 # --gpu-compile is `structure` only. Boltz 2.2.1 runs pairformer/msa/template uncompiled at
 # predict whatever their switches say (the harness refuses them), and the confidence module
@@ -79,20 +80,18 @@ stages:
         && sleep 2 && test -e /tmp/nvidia-mps/control && echo "MPS on"
         && nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
 
-  # Stop rule: stock Boltz-2 x4 MPS, seed 1, against the published stock g7e x4 seed-1 group
-  # (results/raw/g7e-mw/w4/gpu-lncNone-w4-ds1-s1-ac339c, us-east-2c, 2026-11-26): model_s
-  # T1041 6.433 s, T1037 14.650 s. The whole 20-target group runs because model_s at x4 depends
-  # on the other three workers' load: a 2-target group would start only 2 workers. More than
-  # 10 % off on either target stops the campaign.
-  - name: drift_check
+  # Same-box stock baseline first. Its check compares it with the published stock g7e x4
+  # seed-1 group (results/raw/g7e-mw/w4/gpu-lncNone-w4-ds1-s1-ac339c, us-east-2c, 2026-11-26:
+  # model_s T1041 6.433 s, T1037 14.650 s) for the record only (`|| true`, never a stop):
+  # on 2026-12-09 a fresh box's 20-target seed-1 mean was +0.7 % of the published row while
+  # single targets swung -46 % .. +85 % at x4 MPS, so a per-target stop rule tests run-to-run
+  # variance, not drift. The like-for-like ratios use this stage's row.
+  - name: rows_gpu_stock
     kind: warmbatch
     groups: [*casp14]
-    seeds: [1]
     args: ["--gpu-share"]
-    budget_s: 900
-    timeout_s: 1200
-    on_fail: stop
-    check: "{py} -m harness.campaign compare --results {out} --tol 0.10 --expect T1041=6.433 T1037=14.650"
+    budget_s: 1500
+    check: "{py} -m harness.campaign compare --results {out} --tol 0.10 --expect T1041=6.433 T1037=14.650 || true"
 
   # The algorithm-level row: the same exact skip the trn2 tuned row has (BOLTZ_FIX_SKIP_NULL_GUIDANCE).
   - name: rows_gpu_skip
@@ -133,13 +132,6 @@ stages:
     args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure"]
     budget_s: 2400
     timeout_s: 3600
-
-  # Optional: stock on the same box, after the tuned rows so they land first if time runs short.
-  - name: rows_gpu_stock
-    kind: warmbatch
-    groups: [*casp14]
-    args: ["--gpu-share"]
-    budget_s: 1200
 
   # Optional, last: seeds 2-5 of the compiled row for accuracy only (#137: seeds 0-5 for
   # accuracy). The window-10 trn2 tuned gate used seeds 0-1 (gate-cal --acc-seeds 0 1 matches it).

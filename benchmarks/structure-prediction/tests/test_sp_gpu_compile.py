@@ -495,15 +495,11 @@ def test_g7e_tuned_block_matches_the_trn2_rows():
     assert c.platform == "gpu" and c.mode == "exclusive" and not c.placeholders
     st = {s.name: s for s in c.stages}
     order = list(st)
-    assert order[:2] == ["bootstrap", "drift_check"]
-    # the tuned rows land before the optional stock re-baseline
-    assert (
-        order.index("rows_gpu_skip")
-        < order.index("rows_gpu_skip_compile")
-        < order.index("rows_gpu_stock")
-    )
-    rows = ("drift_check", "rows_gpu_skip", "compile_warm", "rows_gpu_skip_compile",
-            "rows_gpu_stock", "acc_gpu_skip_compile")  # fmt: skip
+    # the same-box stock baseline first, then the tuned rows
+    assert order[:2] == ["bootstrap", "rows_gpu_stock"]
+    assert order.index("rows_gpu_skip") < order.index("rows_gpu_skip_compile")
+    rows = ("rows_gpu_stock", "rows_gpu_skip", "compile_warm", "rows_gpu_skip_compile",
+            "acc_gpu_skip_compile")  # fmt: skip
     for name in rows:  # x4 under MPS, ds=1, the 20 CASP14 targets in one group
         s = st[name]
         assert s.kind == "warmbatch" and s.workers == 4 and s.ds == [1]
@@ -514,9 +510,11 @@ def test_g7e_tuned_block_matches_the_trn2_rows():
         assert st[name].seeds == [0, 1] and "--accuracy-only" not in st[name].args
     assert "--skip-null-guidance" in st["rows_gpu_skip_compile"].args
     assert "--accuracy-only" in st["compile_warm"].args  # never a cost-table row
-    d = st["drift_check"]
-    assert d.on_fail == "stop" and d.seeds == [1] and d.args == ["--gpu-share"]
+    # the published-row compare is informational: never stops the campaign
+    d = st["rows_gpu_stock"]
+    assert d.on_fail == "continue" and d.args == ["--gpu-share"]
     assert "--tol 0.10 --expect T1041=6.433 T1037=14.650" in d.check
+    assert d.check.rstrip().endswith("|| true")
     assert c.stages[0].env["TORCHINDUCTOR_CACHE_DIR"] == "{work}/inductor_gpu"
 
 
