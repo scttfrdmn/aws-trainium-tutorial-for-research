@@ -14,7 +14,7 @@ A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This
 > single-device examples pass**, each with a captured provenance artifact. That includes the new
 > serving example, [`serve_ner`](examples/use_cases/serve_ner.md). The seventh,
 > `antibody_affinity_slm`, passed its 5-seed mean gate on Neuron 2.33 (Spearman 0.430±0.091) but
-> misses it on 2.34 (0.381±0.032;
+> misses it on 2.34 (0.383±0.040 over 10 seeds;
 > [#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). On the
 > optional **PyTorch/XLA** path (torch-neuronx 2.9.0.2.15, on Neuron 2.33) **all 6 are
 > validated** across `trn1.2xlarge` and `trn2.3xlarge`. The **multi-process examples** (`qwen3_lora`,

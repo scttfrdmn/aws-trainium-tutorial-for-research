@@ -99,7 +99,7 @@ name:
   path; `s3://` is rejected) and `NEURON_COMPILE_CACHE_URL` on `--backend xla`.
 - **Coverage:** on Neuron 2.34 (2026-12-09, trn2.3xlarge), 6 of the 7 TorchNeuron examples pass,
   including the serving example `serve_ner`. `antibody_affinity_slm` passed its 5-seed mean gate on
-  2.33 (0.430) but misses it on 2.34 (0.381;
+  2.33 (0.430) but misses it on 2.34 (0.383 over 10 seeds;
   [#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155); rerunning with
   `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` gave identical seeds). All 6 pass on PyTorch/XLA, on
   Neuron 2.33. See [`VALIDATED.md`](VALIDATED.md).

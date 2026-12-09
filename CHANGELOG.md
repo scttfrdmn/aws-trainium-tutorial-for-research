@@ -26,11 +26,13 @@ Project work (milestones, issues, labels) is tracked on
     eager.
   - The first compiled call takes about 21 s.
 - **antibody_affinity_slm misses its mean gate on 2.34** (#155).
-  - Mean Spearman 0.381 ± 0.032 against 0.430 on 2.33. Rerunning with
+  - A pre-registered 10-seed sweep (seeds 6–10 in run `tn-2.34-20261209T2104Z-antibody-s6-10`)
+    gave 0.383 ± 0.040 over seeds 1–10, with each half near 0.38.
+  - The first 5 seeds gave 0.381 ± 0.032, against 0.430 on 2.33. Rerunning with
     `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` (run `tn-2.34-20261209T1852Z-antibody-ab`) reproduced
     every seed exactly, so the dynamic kernels aren't the cause.
-  - The likely cause is 2.34's new random streams on a task with wide seed spread; a wider sweep is
-    next. The gate is unchanged.
+  - Whether 2.34 really scores lower, or 2.33's 5-seed estimate was high, is open. The gate is
+    unchanged.
 - **aws-neuron-sdk#1444 still reproduces on neuronx-cc 2.29.** It's the same segfault in
   `Tensorizer/TensorInitialization`, from a CPU-only compile on the 2.34 DLAMI. The follow-up is
   posted upstream with logs; our #23 stays blocked.

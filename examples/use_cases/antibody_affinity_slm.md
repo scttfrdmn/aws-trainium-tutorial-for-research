@@ -87,11 +87,20 @@ sweep whose mean passes exits 0 even when single seeds miss.
 ### TorchNeuron (default path)
 
 ❌ **On Neuron 2.34 it misses the mean gate.** On `trn2.3xlarge` (torch-neuronx 2.14.3.1, fp32,
-2026-12-09) seeds 1–5 gave Spearman 0.333, 0.387, 0.419, 0.396 and 0.372: a mean of **0.381 ± 0.032**,
-below 0.40. Rerunning all five with `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` (2.33's eager-indexing
-behaviour) reproduced every seed exactly, so 2.34's dynamic NKI kernels aren't the cause. 2.34's
-random streams differ from 2.33's, so each seed is a new draw from a task with wide seed-to-seed
-spread; a wider sweep is the next step ([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). The gate stays at 0.40.
+2026-12-09), seeds 1–10 gave a mean Spearman of **0.383 ± 0.040**, below 0.40:
+
+| Seeds | Spearman | Mean |
+|---|---|---:|
+| 1–5 | 0.333, 0.387, 0.419, 0.396, 0.372 | 0.381 |
+| 6–10 | 0.339, 0.343, 0.402, 0.379, 0.463 | 0.385 |
+
+The 10-seed mean was set as the 2.34 verdict before seeds 6–10 ran
+([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). The two halves
+agree, so this isn't one unlucky draw: on 2.34 this example sits at about 0.38. Rerunning seeds 1–5
+with `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` (2.33's eager-indexing behaviour) reproduced every seed
+exactly, so 2.34's dynamic NKI kernels aren't the cause. Whether 2.34 really scores lower, or 2.33's
+5-seed 0.430 (± 0.091, so a standard error of about 0.04) was a high draw, isn't settled. The gate
+stays at 0.40.
 
 ✅ **On Neuron 2.33 it passed on a 5-seed mean** (`trn2.3xlarge`, torch-neuronx 2.14.3, fp32):
 **Spearman 0.430 ± 0.091**, passing the 0.40 mean gate (seeds 1–5: 0.297,
