@@ -28,7 +28,7 @@ On the latest Neuron release run (tools 2.34.29): 6/7 pass. Not passing there: `
 | `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | student_f1=0.5875 | 198.16s | 88b7edc | 2026-10-27 |
 | `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | student_f1=0.5890 | 131.23s | ab4a6a5 | 2026-12-09 |
 | `antibody_affinity_slm` | ✅ passed (mean) | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | spearman=0.4302±0.0912 (n=5, gate: mean) | 117.72s | 722bc2d | 2026-12-01 |
-| `antibody_affinity_slm` | ❌ failed (mean) | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | spearman=0.3813±0.0319 (n=5, gate: mean) | 108.83s | ab4a6a5 | 2026-12-09 |
+| `antibody_affinity_slm` | ❌ failed (mean) | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | spearman=0.3833±0.0400 (n=10, gate: mean) | 106.12s | ab4a6a5 | 2026-12-09 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 168.13s | 722bc2d | 2026-12-01 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 255.84s | 88b7edc | 2026-10-27 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | inv_val_perplexity=0.5766 | 130.81s | ab4a6a5 | 2026-12-09 |
