@@ -21,6 +21,8 @@ Project work (milestones, issues, labels) is tracked on
   - An optional stdlib HTTP endpoint (`SERVE_PORT`) pads every request to fixed-shape batch
     buckets and warms them all first, so no request triggers a compile.
   - `SERVE_CHECKPOINT` serves your own `save_pretrained` weights.
+  - The HTTP endpoint listens on `127.0.0.1` by default; `SERVE_HOST` opts in to other interfaces
+    (it has no auth or TLS).
   - The CPU smoke runs pass, with the tiny test model and with `bert-base-cased`.
 - **Registry:** `serve_ner` is a counted TorchNeuron default with no XLA twin (new `Example.xla_twin`
   field), because XLA inference on Trn2/Trn3 ended. VALIDATED.md coverage is 6/7 until its first

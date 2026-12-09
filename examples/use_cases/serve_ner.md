@@ -25,7 +25,8 @@ python examples/use_cases/serve_ner.py
 # Serve your own fine-tuned weights (a directory written by save_pretrained):
 SERVE_CHECKPOINT=/path/to/ner-checkpoint python examples/use_cases/serve_ner.py
 
-# Measure, then keep serving over HTTP (stdlib server; a teaching sketch):
+# Measure, then keep serving over HTTP on localhost (stdlib server; a teaching sketch with no
+# auth or TLS; SERVE_HOST=0.0.0.0 exposes it on every interface, so front it with a real server):
 SERVE_PORT=8080 python examples/use_cases/serve_ner.py
 curl -s -X POST localhost:8080/predict -d '{"texts": ["BRCA1 mutations cause breast cancer"]}'
 
