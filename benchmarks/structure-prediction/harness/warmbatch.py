@@ -122,6 +122,7 @@ def run_warmbatch(
     cpu_layout: str = "spread",
     accuracy_only: bool = False,
     skip_null_guidance: bool = False,
+    gpu_compile: str | None = None,
 ) -> dict[str, Any]:
     """Run the in-process warm batch and write one result.json per target plus group.json.
 
@@ -132,6 +133,10 @@ def run_warmbatch(
 
     skip_null_guidance: the exact null-guidance skip under the backend's flag (a tuned row,
     #139); the manifest records it with the harness's environment.
+
+    gpu_compile: gpu only, stock Boltz's own torch.compile switches (e.g. "structure"; a tuned
+    row, #137). Each shape compiles in the occurrence that runs first, so the timed second
+    occurrence is warm; its numerics are inductor's, so the row is accuracy-gated.
     """
     from harness.manifest import write_manifest
     from harness.run import ACCEL, OOM_PATTERNS, manifest_environ
@@ -144,6 +149,7 @@ def run_warmbatch(
         )
     if backend == "gpu" and not 1 <= workers <= 8:
         raise backends.ConfigError("--workers must be 1..8 for gpu")
+    compile_value = backends.gpu_compile_value(backend, gpu_compile)
     if backend == "neuron":
         cap = 8 if lnc == 1 else 4
         if not 1 <= workers <= cap:
@@ -165,6 +171,8 @@ def run_warmbatch(
         group += f"-agb{atom_graph_break}"
     if skip_null_guidance:
         group += "-nullg"
+    if compile_value:
+        group += "-compile-" + compile_value.replace(",", "_")
     group += f"-{uuid.uuid4().hex[:6]}"
     gdir = out_root / group
     vc = vcpus or os.cpu_count() or 1
@@ -198,6 +206,7 @@ def run_warmbatch(
             max_parallel_samples=max_parallel_samples,
             accuracy_only=accuracy_only,
             skip_null_guidance=skip_null_guidance,
+            gpu_compile=gpu_compile,
         )
         inv = backends.build(cfg)
         env = dict(inv.env)
@@ -333,6 +342,7 @@ def run_warmbatch(
         "cpu_layout": cpu_layout if backend == "neuron" else None,
         "accuracy_only": accuracy_only,
         "skip_null_guidance": skip_null_guidance,
+        "gpu_compile": compile_value,
         "mps": _mps_active() if backend == "gpu" else None,
         "cpu_sets": cpus,
         "shards": shards,

@@ -372,6 +372,7 @@ def _cfg(ns: argparse.Namespace, **over: Any) -> backends.RunConfig:
         "dump_steps": Path(ns.dump_steps) if ns.dump_steps else None,
         "accuracy_only": getattr(ns, "accuracy_only", False),
         "skip_null_guidance": getattr(ns, "skip_null_guidance", False),
+        "gpu_compile": getattr(ns, "gpu_compile", None),
         "nim": ns.nim,
         "alignment_dir": Path(ns.alignment_dir) if ns.alignment_dir else None,
         "template_mmcif_dir": Path(ns.template_mmcif_dir)
@@ -418,6 +419,7 @@ def _common(p: argparse.ArgumentParser) -> None:
         "--dump-steps", help="directory for per-step denoised coordinates (diagnostics)"
     )
     _skip_null_guidance_arg(p)
+    _gpu_compile_arg(p)
     p.add_argument(
         "--nim", action="store_true", help="Boltz-2 NIM column (off by default)"
     )
@@ -443,6 +445,16 @@ def _skip_null_guidance_arg(p: argparse.ArgumentParser) -> None:
         help="tuned row (exact): contact guidance off for inputs without contacts or forced "
         "templates; neuron: BOLTZ_NEURON_SKIP_NULL_GUIDANCE=1 (the port's), gpu: "
         "BOLTZ_FIX_SKIP_NULL_GUIDANCE=1 (harness hook on stock Boltz)",
+    )  # fmt: skip
+
+
+def _gpu_compile_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--gpu-compile", metavar="NAMES",
+        help="gpu tuned row: stock Boltz's own torch.compile switches on, comma-separated: "
+        "structure (the diffusion score model), confidence. BOLTZ_FIX_COMPILE (harness hook); "
+        "numerics are inductor's, so the row is accuracy-gated. pairformer, msa and template "
+        "are refused: Boltz-2 runs them uncompiled at predict",
     )  # fmt: skip
 
 
@@ -578,6 +590,7 @@ def _main(argv: Sequence[str] | None, executor: Executor) -> int:
             help="Boltz --max_parallel_samples (with --cap-parallel-samples: samples per chunk)",
         )  # fmt: skip
         _skip_null_guidance_arg(p_)
+        _gpu_compile_arg(p_)
     pd.add_argument("--atom-graph-break", type=int, choices=(0, 1))
     pw.add_argument(
         "--cpu-layout", choices=("floor", "spread"), default="spread",
@@ -628,6 +641,7 @@ def _main(argv: Sequence[str] | None, executor: Executor) -> int:
                 cpu_layout=ns.cpu_layout,
                 accuracy_only=ns.accuracy_only,
                 skip_null_guidance=ns.skip_null_guidance,
+                gpu_compile=ns.gpu_compile,
             )
         except backends.ConfigError as exc:
             print(f"config error: {exc}", file=sys.stderr)
@@ -766,6 +780,7 @@ def _extra_command(ns: argparse.Namespace, executor: Executor) -> int:
         cap_parallel_samples=ns.cap_parallel_samples,
         max_parallel_samples=ns.max_parallel_samples,
         skip_null_guidance=ns.skip_null_guidance,
+        gpu_compile=ns.gpu_compile,
     )
     print(json.dumps({k: res[k] for k in ("status", "n_targets", "group_wall_s")}))
     return 0 if res["status"] in ("measured", "dry-run") else 1

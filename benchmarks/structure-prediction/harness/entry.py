@@ -20,10 +20,15 @@ boltz-neuron's preamble uses; the wrappers chain, so order does not matter.
 `--target boltz_neuron` runs `python -m boltz_neuron` semantics exactly (runpy of the package's
 __main__), so the port's own preamble and defaults apply unchanged.
 
-Opt-in, `--target boltz` only: with BOLTZ_FIX_SKIP_NULL_GUIDANCE=1 the port's exact
-null-guidance skip (`harness.null_guidance`) wraps stock `AtomDiffusion.sample` before the CLI
-runs: the GPU-tuned row (#139). Other targets refuse the flag: the CPU oracle stays stock, and
-boltz-neuron has its own flag (BOLTZ_NEURON_SKIP_NULL_GUIDANCE).
+Opt-in, `--target boltz` only, the GPU-tuned row's hooks, installed before the CLI runs:
+
+* BOLTZ_FIX_SKIP_NULL_GUIDANCE=1: the port's exact null-guidance skip (`harness.null_guidance`)
+  wraps stock `AtomDiffusion.sample` (algorithm level, #139).
+* BOLTZ_FIX_COMPILE=structure[,confidence]: stock Boltz builds its model with its own
+  torch.compile switches on (`harness.gpu_tuning`; platform level, #137).
+
+Other targets refuse both: the CPU oracle stays stock, and boltz-neuron has its own flags
+(BOLTZ_NEURON_SKIP_NULL_GUIDANCE; it compiles its score model itself).
 """
 
 from __future__ import annotations
@@ -371,17 +376,32 @@ def install_tuning(target: str) -> list[str]:
     Called after `install()` and before the target CLI. Nothing is installed unless a flag is
     set, so an unflagged run is stock Boltz.
     """
-    from harness import null_guidance
+    from harness import gpu_tuning, null_guidance
 
-    if not null_guidance.enabled():
+    skip = null_guidance.enabled()
+    try:
+        compile_names = gpu_tuning.requested()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    if not skip and not compile_names:
         return []
     if target != "boltz":
+        if skip:
+            raise SystemExit(
+                f"{null_guidance.FLAG} is the harness hook for stock Boltz (--target boltz); "
+                "the CPU oracle stays stock, and boltz-neuron has its own "
+                "BOLTZ_NEURON_SKIP_NULL_GUIDANCE"
+            )
         raise SystemExit(
-            f"{null_guidance.FLAG} is the harness hook for stock Boltz (--target boltz); "
-            "the CPU oracle stays stock, and boltz-neuron has its own "
-            "BOLTZ_NEURON_SKIP_NULL_GUIDANCE"
+            f"{gpu_tuning.FLAG} is the harness hook for stock Boltz on the GPU "
+            "(--target boltz); the CPU oracle stays stock, and boltz-neuron compiles its "
+            "score model itself (BOLTZ_NEURON_COMPILE_STRUCTURE)"
         )
-    done = [null_guidance.install()]
+    done = []
+    if skip:
+        done.append(null_guidance.install())
+    if compile_names:
+        done.append(gpu_tuning.install(compile_names))
     for line in done:
         print(f"[harness] {line}", flush=True)
     return done

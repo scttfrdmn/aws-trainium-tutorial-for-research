@@ -47,6 +47,7 @@ def run_directory(
     cap_parallel_samples: bool = False,
     max_parallel_samples: int | None = None,
     skip_null_guidance: bool = False,
+    gpu_compile: str | None = None,
 ) -> dict[str, Any]:
     """Shard the inputs, run one process per worker concurrently, write directory.json."""
     from harness.manifest import write_manifest
@@ -56,6 +57,7 @@ def run_directory(
         raise backends.ConfigError("directory runs are for the neuron and gpu backends")
     if backend == "gpu" and workers != 1:
         raise backends.ConfigError("g7e.2xlarge has one GPU: --workers 1")
+    compile_value = backends.gpu_compile_value(backend, gpu_compile)
     if backend == "neuron":
         cap = 8 if lnc == 1 else 4
         if not 1 <= workers <= cap:
@@ -82,6 +84,7 @@ def run_directory(
             max_parallel_samples_cap=cap_parallel_samples,
             max_parallel_samples=max_parallel_samples,
             skip_null_guidance=skip_null_guidance,
+            gpu_compile=gpu_compile,
         )
         invs.append(backends.build(cfg))
     manifest = manifest_fn(
@@ -131,6 +134,7 @@ def run_directory(
         "max_parallel_samples": max_parallel_samples,
         "cap_parallel_samples": cap_parallel_samples,
         "skip_null_guidance": skip_null_guidance,
+        "gpu_compile": compile_value,
         "n_targets": len(files),
         "targets": [f.stem for f in files],
         "status": "dry-run" if dry_run else ("measured" if ok else "failed"),
