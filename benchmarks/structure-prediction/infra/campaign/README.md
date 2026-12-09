@@ -6,8 +6,9 @@
 works on a box we own (a Capacity Block, a spawn-launched x86 compile host or a g7e). It also
 works on a shared trn2 box that the trn2 coordinator schedules. `run.sh` is the host bootstrap.
 It clones this repository and the boltz-neuron fork, sets up the venv, runs the campaign and
-always writes the completion file, which spored acts on when `on_complete: terminate` is set.
-Tracking issue: #134.
+always writes the completion file, which spored acts on when `on_complete: terminate` is set
+(with `--keep-on-fail`, a failed run writes `<completion file>.failed` instead). Tracking
+issue: #134.
 
 | File | Purpose |
 |---|---|
@@ -31,7 +32,7 @@ Each stage has a `name`, `kind`, `budget_s` (used by the deadline guard), `timeo
 
 | kind | steps |
 |---|---|
-| `bootstrap` | clone the extra `repos`, sync the MSAs, write the inputs, check every MSA is there, fetch the Boltz weights, then `run` |
+| `bootstrap` | clone the extra `repos`, sync the MSAs, write the inputs, check every MSA is there, fetch and check the Boltz weights (from `weights_prefix` first), then `run` |
 | `restore_cache` | download and extract each NEFF archive (name `cache_restore_lnc<N>` so the cost table bills it) |
 | `predict` / `profile` | one `harness.run predict` per target × ds × seed on the stage's cores; ds > 1 runs in 1-sample chunks (#106) |
 | `warmbatch` | one `harness.run warmbatch` per group × ds × seed. A neuron group may put at most 3 shapes on a worker: 5 hung the device |
@@ -62,7 +63,10 @@ records share) and is uploaded with the logs. Compile stages then upload
 `<neff_tag>_lnc<N>_<campaign>_<stage>.tgz` and its `.index.json` to `<neff-prefix>/`.
 
 **Finish.** The completion file (default `/var/tmp/sp-campaign.done`) holds
-`{"campaign", "rc", "finished", "stages": {name: status}}`. The exit codes:
+`{"campaign", "rc", "finished", "stages": {name: status}}`. With `run.sh --keep-on-fail`
+(`SP_KEEP_ON_FAIL=1`; `userdata.sh` has the same switch), a run that exits non-zero writes it as
+`<completion file>.failed` and skips `--shutdown`, so the box stays up for debugging until its
+TTL. The exit codes:
 
 | Exit code | Meaning |
 |---|---|
@@ -95,6 +99,8 @@ coordinator's assignment. Each window has a `lock` (`host`, `shared-core` with i
   venv is private (`infra/private_neuron_venv.sh`, #107).
 - Lock events go to `/home/ubuntu/CHIP_LOCK.md` as `<ISO8601Z> sp <scope>: <message>`, where the
   scope is `host`, `chip` or `core2,core3`. Nothing is ever shut down.
+- At the end, whatever the outcome, the lane releases each core in `cpu_sets`:
+  `<ISO8601Z> <lane> core<N>: done (core <N> released)`. The other lanes wait for this line.
 
 ## Commands
 
@@ -232,7 +238,7 @@ An x86 test (r7i.8xlarge, the same SDK 2.33.1 Neuron DLAMI, no Trainium) found w
 1. **Turn off the port's bundled AOTAutograd cache in compile-only mode.** With `BOLTZ_NEURON_AOT_CACHE=0`, and `TORCHINDUCTOR_AUTOGRAD_CACHE=0 TORCHINDUCTOR_FX_GRAPH_CACHE=0`, every compute graph compiles. With the cache on, torch.compile aborts with `expected OutputCode, got function` (#98). The runner adds these, plus the trnsci#118 compile-only variables, to every off-box `compile` stage (`COMPILE_ONLY_ENV`).
 2. **Set the port's trn2 defaults explicitly.** The preamble picks them from `/sys/devices/virtual/dmi/id/product_name`, so an x86 host silently compiles the stock layers instead. The runner parses them from the checked-out `boltz_neuron/preamble.py` (`port_trn2_defaults`). A stage's own `env` still wins.
 3. **Use the same absolute paths on both hosts.** torch.compile NEFF keys include Python source locations: the same function in another directory or file gets a new key, while eager graphs don't. So keep the same work dir (`/home/ubuntu/...` on any host; `run.sh` creates it with sudo), the same venv mode (DLAMI venv, or the private venv at `{work}/venv`), the fork installed into site-packages (not a `PYTHONPATH` clone), and the same code SHA. With window 9's paths mirrored, 83 % of keys and 8 of 10 large graphs matched its on-box cache.
-4. **Bootstrap on x86:** `run.sh` exports the compile-only variables for the import check, and takes ownership of the DLAMI venv and its `/source-repos` torch-neuronx when another user owns them.
+4. **Bootstrap on x86:** with no `/dev/neuron*`, `run.sh` exports the compile-only variables for the whole run (setup and every step), and takes ownership of the DLAMI venv and its `/source-repos` torch-neuronx when another user owns them.
 
 Block 1's `cache_hit_check` still measures the real hit rate. The remaining misses look like graphs whose branches depend on placeholder data.
 
@@ -247,3 +253,33 @@ Warm off-box to match:
 - **work dir and venv:** `--work /home/ubuntu/agent-sp --private-venv`, on the same AMI ID (an x86 instance in ap-southeast-4) or the same DLAMI build;
 - **fork install:** the fork at the pinned SHA, installed into that venv by `setup.sh`;
 - **tuned runs:** use the installed fork with flags set, never a second checkout on `PYTHONPATH`.
+
+## Known pitfalls (window 10)
+
+Found in real use on 2026-12-06/08 (#134), and now handled by the runner:
+
+1. **neuronx-cc not found** (`posix_spawn failed: No such file or directory`). torch_neuronx
+   runs neuronx-cc by name, and it lives in the venv's `bin`. `run.sh` now puts the bin
+   directory of the interpreter it runs on `PATH` for the whole campaign. That is `{work}/venv`
+   with `--private-venv`, `$NEURON_VENV` otherwise, or the directory of `--python`.
+2. **torch_neuronx fails to load on an x86 compile host** (`Failed to load the backend
+   extension`). With no `/dev/neuron*`, `run.sh` exports the compile-only variables for the
+   whole run, not only for setup. A stage's own `lnc` still sets `NEURON_LOGICAL_NC_CONFIG`.
+3. **`/home/ubuntu` not traversable.** The DLAMI's own `ubuntu` user has a 750 home. After it
+   creates `{work}` with sudo, `run.sh` runs `chmod o+x` on each ancestor the spawn user cannot
+   search, and on no other.
+4. **The box was terminated by an early failure.** `--keep-on-fail` (`SP_KEEP_ON_FAIL=1`) writes
+   `<completion file>.failed` on a non-zero exit, so spored does not terminate the box.
+5. **A truncated checkpoint passed bootstrap.** The `weights` step (`python -m harness.campaign
+   weights`) checks each file against `pins.BOLTZ_WEIGHTS`: the size, plus the sha256 of
+   `boltz2_conf.ckpt`. It deletes a wrong file, including a partial file left by a killed
+   attempt, and downloads once more before it fails. Set the top-level
+   `weights_prefix: s3://<BUCKET>/sp/boltz-cache/` to sync the weights from S3 first. A
+   `SHA256SUMS` file there is checked too. Hugging Face fetches whatever is still missing.
+6. **Cores never released on a shared box.** See the coordinated mode above. The runner writes
+   the release lines in its `finally`. `run.sh` writes them from its exit trap if the campaign
+   was killed, or failed before it started (that case needs PyYAML in the system `python3`).
+   Each line is written once.
+
+A stage that references `{repo_<name>}` without a `repos.<name>` entry is now a config error, so
+`--dry-run` catches it. Window 10's block lacked `trnsci` for `toolchain_manifest`.

@@ -11,6 +11,18 @@ TORCH_NEURONX = "2.14.3"
 NEURONX_CC = "2.28.7631"  # as shipped in the SDK 2.33 DLAMI venv (boltz-neuron README)
 BOLTZ = "2.2.1"
 
+# The Boltz-2 files boltz.main.download_boltz2 writes into BOLTZ_CACHE. The campaign bootstrap checks
+# them after the download (#134, 2026-12-07: a timed-out download left a truncated boltz2_conf.ckpt
+# that passed). sha256 only where it was checked on a known-good copy; size otherwise.
+BOLTZ_WEIGHTS = {
+    "boltz2_conf.ckpt": {
+        "bytes": 2286561469,
+        "sha256": "090e82ac8c92f5e943fa1b39e7410a44027bea7243c0bbb3caa67a77fc1428e1",
+    },
+    "boltz2_aff.ckpt": {"bytes": 2062139170},
+    "mols.tar": {"bytes": 1855662080},
+}
+
 # jimburtoft/boltz-neuron HEAD on 2026-11-04 ("README: cause of the inf2 1,088-token limit").
 BOLTZ_NEURON_REPO = "https://github.com/jimburtoft/boltz-neuron"
 BOLTZ_NEURON_COMMIT = "7cf012186a08cff5fff0d6718049d4e73df8b8d9"

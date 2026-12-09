@@ -250,11 +250,28 @@ def test_coordinated_example_validates():
             {"name": "a", "kind": "shell", "budget_s": 1, "seeds": ["x"], "run": "y"},
             "seeds",
         ),
+        (
+            shell("a", "{py} {repo_trnsci}/scripts/warm_neuron_cache.py manifest"),
+            "stage a: {repo_trnsci} names a repo that is not in repos",
+        ),
+        (shell("a", env={"X": "{repo_extra}/x"}), "{repo_extra} names a repo"),
     ],
 )
 def test_stage_validation(tmp_path, stage, message):
     with pytest.raises(campaign.ConfigError, match=re.escape(message)):
         load(tmp_path, [stage])
+
+
+def test_repo_placeholders_of_configured_repos_validate(tmp_path):
+    """#134 (window 10): a block without the trnsci repo failed toolchain_manifest on the box."""
+    c = load(
+        tmp_path,
+        [shell("a", "{py} {repo_trnsci}/x.py {repo_boltz_neuron} {repo_root}",
+               check="test -d {repo_trnsci}")],
+        repos={"trnsci": {"url": "https://example.invalid/t", "ref": "main"}},
+    )  # fmt: skip
+    (step,) = campaign.build_steps(c, c.stages[0])
+    assert shlex.quote(str(tmp_path / "work" / "trnsci")) + "/x.py" in step.argv[2]
 
 
 def test_gpu_warmbatch_may_hold_many_shapes_per_worker(tmp_path):
@@ -491,9 +508,15 @@ def test_shared_core_steps_take_the_chip_and_core_locks(tmp_path):
         assert cpus == {"2": "0,6", "3": "1,7"}[core]
         assert timeout_of(a) == 1140 and e["SP_CORE"] == core
     log = (tmp_path / "locks" / "CHIP_LOCK.md").read_text().splitlines()
-    pat = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ sp (host|core2,core3|chip): .+")
+    pat = re.compile(
+        r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ sp (host|core2,core3|core\d|chip): .+"
+    )
     assert log and all(pat.match(x) for x in log), log
     assert any("shared p: 3 steps" in x for x in log)
+    assert [x.split(" ", 1)[1] for x in log if x.endswith("released)")] == [
+        "sp core2: done (core 2 released)",
+        "sp core3: done (core 3 released)",
+    ]
 
 
 def test_shared_steps_yield_to_another_lanes_want_x(tmp_path):
@@ -990,6 +1013,163 @@ def test_run_sh_dry_run_changes_nothing(tmp_path):
     assert not (tmp_path / "w").exists() and not (tmp_path / "d").exists()
 
 
+def _exe(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o755)
+    return path
+
+
+DEVICELESS = not any(Path("/dev").glob("neuron*"))
+COMPILE_ONLY_BASE = {
+    "TORCH_NEURONX_COMPILE_ONLY": "1", "NEURON_PLATFORM_TARGET_OVERRIDE": "trn2",
+    "NEURON_RT_FAKE_INSTANCE_TYPE": "trn2.48xlarge", "NEURON_LOGICAL_NC_CONFIG": "2",
+    "NKI_ENABLE_TRACE_CACHE": "0",
+}  # fmt: skip
+
+
+@needs_timeout
+def test_run_sh_puts_the_venv_bin_on_path_and_compile_only_env_on_every_step(tmp_path):
+    """#134 window 10: neuronx-cc was not on PATH, and only setup had the compile-only env."""
+    w = tmp_path / "w"
+    _exe(w / "venv" / "bin" / "python", f'exec {shlex.quote(sys.executable)} "$@"\n')
+    _exe(w / "venv" / "bin" / "neuronx-cc", "echo fake neuronx-cc\n")
+    (w / "state").mkdir(parents=True)
+    (w / "state" / "setup.ok").write_text("neuron 1 x\n")  # the private venv is set up
+    _exe(tmp_path / "bin" / "git", "exit 0\n")  # the fork is checked out
+    block = tmp_path / "cc.yaml"
+    block.write_text(yaml.safe_dump({
+        "campaign": "cc", "deadline": "${SP_DEADLINE}",
+        "stages": [{"name": "cc", "kind": "shell", "budget_s": 60, "timeout_s": 60,
+                    "run": "neuronx-cc > {out}/cc.txt && env > {out}/env.txt"}],
+    }))  # fmt: skip
+    done = tmp_path / "done.json"
+    p = _run_sh(tmp_path, "--block", str(block), "--harness-dir", str(ROOT.parents[1]),
+                "--fork-ref", "x", "--private-venv", "--work", str(w), "--completion-file",
+                str(done), "--no-sync", "--deadline", campaign.iso(time.time() + 3 * 3600),
+                "--keep-on-fail",
+                env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})  # fmt: skip
+    assert p.returncode == 0, p.stdout + p.stderr
+    out = w / "results" / "cc" / "cc"
+    assert (out / "cc.txt").read_text() == "fake neuronx-cc\n"
+    lines = (out / "env.txt").read_text().splitlines()
+    env = dict(x.split("=", 1) for x in lines if "=" in x)
+    assert env["PATH"].startswith(f"{w / 'venv' / 'bin'}:")
+    if DEVICELESS:
+        assert {k: env.get(k) for k in COMPILE_ONLY_BASE} == COMPILE_ONLY_BASE
+    # --keep-on-fail changes nothing when the run is ok
+    assert json.loads(done.read_text())["rc"] == 0
+    assert not Path(f"{done}.failed").exists()
+
+
+def test_stage_env_never_sets_path():
+    """Steps inherit run.sh's PATH (the venv's bin) through execute()'s os.environ."""
+    for b in BLOCKS.glob("*.yaml"):
+        c = campaign.load(b, {"deadline": DEADLINE})
+        assert not any("PATH" in campaign.stage_env(c, st) for st in c.stages), b.name
+
+
+@pytest.mark.parametrize("how", ["flag", "env"])
+def test_run_sh_keep_on_fail_writes_the_failed_file_instead(tmp_path, how):
+    """#134 window 10: a setup failure wrote the completion file and spored killed the box."""
+    done = tmp_path / "done.json"
+    args = ["--work", str(tmp_path / "w"), "--completion-file", str(done)]
+    if how == "flag":
+        p = _run_sh(tmp_path, *args, "--keep-on-fail")
+    else:
+        p = _run_sh(tmp_path, *args, env={"SP_KEEP_ON_FAIL": "1"})
+    assert p.returncode == 2  # no --block
+    assert not done.exists()
+    assert json.loads(Path(f"{done}.failed").read_text())["rc"] == 2
+    assert "keep-on-fail" in p.stdout
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can search any directory")
+def test_run_sh_makes_the_work_dirs_ancestors_traversable(tmp_path):
+    """#134: the DLAMI's own /home/ubuntu is 750, so another spawn user cannot reach {work}."""
+    home = tmp_path / "home" / "ubuntu"
+    home.mkdir(parents=True)
+    home.chmod(0o600)  # not searchable by this user
+    w = home / "agent-sp"
+    log = tmp_path / "sudo.log"
+    # sudo as root would act: no search permission needed; `chmod o+x` lets the spawn user in
+    # (here the test user owns the directory, so it gets u+x too)
+    sudo = f"""echo "$*" >> {shlex.quote(str(log))}
+[ "$1" = -n ] && shift
+[ "$1" = chmod ] && exec chmod u+x,o+x "$3"
+d={shlex.quote(str(home))}; was=1; [ -x "$d" ] || {{ was=0; chmod u+x "$d"; }}
+"$@"; rc=$?
+[ $was = 1 ] || chmod u-x "$d"
+exit $rc
+"""
+    _exe(tmp_path / "bin" / "sudo", sudo)
+    env = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    try:
+        for _ in range(2):  # the second run finds everything in place: no sudo
+            p = _run_sh(tmp_path, "--work", str(w), "--completion-file",
+                        str(tmp_path / "done.json"), env=env)  # fmt: skip
+            assert p.returncode == 2, p.stdout + p.stderr  # no --block
+            assert (w / "logs").is_dir()
+    finally:
+        home.chmod(0o755)
+    assert log.read_text().splitlines() == [
+        f"-n mkdir -p {w}", f"-n chown {os.getuid()}:{os.getgid()} {w}", f"-n chmod o+x {home}",
+    ]  # fmt: skip
+
+
+def _coord_block(tmp_path: Path, now: float) -> Path:
+    block = tmp_path / "co.yaml"
+    block.write_text(yaml.safe_dump({
+        "campaign": "co", "deadline": campaign.iso(now + 3 * 3600),
+        "coordinated": {"lane": "sp", "cpu_sets": {2: "0,6", 3: "1,7"}, "windows": [
+            {"lock": "host", "start": campaign.iso(now - 3600), "end": campaign.iso(now + 3 * 3600)}]},
+        "stages": [{"name": "hello", "kind": "shell", "budget_s": 60, "timeout_s": 60,
+                    "run": "echo hello > {out}/hello.txt"}],
+    }))  # fmt: skip
+    return block
+
+
+def _released(locks: Path) -> list[str]:
+    lines = (locks / "CHIP_LOCK.md").read_text().splitlines()
+    return [x.split(" ", 1)[1] for x in lines if x.endswith("released)")]
+
+
+RELEASED = ["sp core2: done (core 2 released)", "sp core3: done (core 3 released)"]
+
+
+def test_run_sh_releases_the_cores_when_it_fails_before_the_campaign(tmp_path):
+    """#134 window 10: the coordinator's lanes wait for the release lines; a failed run owes them too."""
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    w = tmp_path / "w"
+    # run.sh records the lines with the system python3, which needs PyYAML: use this one's
+    _exe(tmp_path / "bin" / "python3", f'exec {shlex.quote(sys.executable)} "$@"\n')
+    p = _run_sh(tmp_path, "--mode", "coordinated", "--block", str(_coord_block(tmp_path, time.time())),
+                "--harness-dir", str(ROOT.parents[1]), "--python", str(tmp_path / "none" / "python"),
+                "--work", str(w), "--lock-dir", str(locks), "--completion-file", str(tmp_path / "d"),
+                env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})  # fmt: skip
+    assert p.returncode != 0 and "no pyyaml" in p.stdout
+    assert _released(locks) == RELEASED
+    assert not (w / campaign.RELEASE_PENDING).exists()
+
+
+@needs_timeout
+def test_run_sh_coordinated_releases_the_cores_once(tmp_path):
+    """The runner writes the release lines and clears run.sh's copy: no second set at exit."""
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    w = tmp_path / "w"
+    _exe(tmp_path / "bin" / "python3", f'exec {shlex.quote(sys.executable)} "$@"\n')
+    p = _run_sh(tmp_path, "--mode", "coordinated", "--block", str(_coord_block(tmp_path, time.time())),
+                "--harness-dir", str(ROOT.parents[1]), "--python", sys.executable, "--work", str(w),
+                "--lock-dir", str(locks), "--completion-file", str(tmp_path / "d"), "--no-sync",
+                env={"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})  # fmt: skip
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (w / "results" / "co" / "hello" / "hello.txt").read_text() == "hello\n"
+    assert _released(locks) == RELEASED
+    assert not (w / campaign.RELEASE_PENDING).exists()
+
+
 # ---------------------------------------------------------------------------- dry run, helpers
 
 
@@ -1140,6 +1320,208 @@ def test_bootstrap_msa_check(tmp_path):
         (msas / f"{i}.a3m").write_text(">q\nA\n")
     p = subprocess.run(step.argv, capture_output=True, text=True)
     assert p.returncode == 0 and "MSAs ok" in p.stdout
+
+
+# ---------------------------------------------------------------------------- Boltz weights
+
+
+def _sha(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+GOOD = {"boltz2_conf.ckpt": b"conf-weights", "mols.tar": b"mols"}
+MANIFEST = {
+    "boltz2_conf.ckpt": {"bytes": 12, "sha256": _sha(GOOD["boltz2_conf.ckpt"])},
+    "mols.tar": {"bytes": 4},
+}
+
+
+class Download:
+    """Fake download_boltz2: writes each missing file (it keeps files that exist), from `rounds`."""
+
+    def __init__(self, *rounds: dict[str, bytes]) -> None:
+        self.rounds = list(rounds) or [GOOD]
+        self.calls = 0
+        self.wrote: list[str] = []
+
+    def __call__(self, cache: Path) -> None:
+        data = self.rounds[min(self.calls, len(self.rounds) - 1)]
+        self.calls += 1
+        for name, body in data.items():
+            if not (cache / name).exists():
+                (cache / name).write_bytes(body)
+                self.wrote.append(name)
+
+
+def _fetch(cache: Path, download: Download, **kw) -> int:
+    return campaign.fetch_weights(
+        cache, manifest=MANIFEST, download=download, say=lambda _: None, **kw
+    )
+
+
+def test_pinned_boltz_weights():
+    from harness import pins
+
+    conf = pins.BOLTZ_WEIGHTS["boltz2_conf.ckpt"]
+    assert conf["bytes"] == 2286561469 and conf["sha256"].startswith("090e82ac")
+    assert pins.BOLTZ_WEIGHTS["boltz2_aff.ckpt"] == {"bytes": 2062139170}
+    assert pins.BOLTZ_WEIGHTS["mols.tar"] == {"bytes": 1855662080}
+
+
+def test_weights_truncated_by_a_killed_attempt_are_downloaded_again(tmp_path):
+    """#134 (2026-12-07): the retry kept a 1.30 of 2.29 GB boltz2_conf.ckpt and bootstrap passed."""
+    cache = tmp_path / "boltz-cache"
+    cache.mkdir()
+    (cache / "boltz2_conf.ckpt").write_bytes(b"conf-")  # partial
+    (cache / "mols.tar").write_bytes(GOOD["mols.tar"])
+    (cache / "mols").mkdir()  # extracted from the good tar: kept
+    dl = Download()
+    assert _fetch(cache, dl) == 0
+    assert dl.calls == 1 and dl.wrote == ["boltz2_conf.ckpt"]
+    assert (cache / "boltz2_conf.ckpt").read_bytes() == GOOD["boltz2_conf.ckpt"]
+    assert (cache / "mols").is_dir()
+
+
+def test_weights_mismatch_is_deleted_and_downloaded_once_more_then_fails(tmp_path):
+    cache = tmp_path / "c"
+    # the right size, the wrong sha256
+    same_size = {**GOOD, "boltz2_conf.ckpt": b"CONF-WEIGHTS"}
+    dl = Download(same_size, GOOD)
+    assert _fetch(cache, dl) == 0 and dl.calls == 2
+    dl = Download({**GOOD, "mols.tar": b"mo"})  # always truncated
+    shutil.rmtree(cache)
+    assert _fetch(cache, dl) == 1 and dl.calls == 2
+    assert not (cache / "mols.tar").exists()  # no bad file left for the stage's retry
+
+    def boom(_cache):
+        raise OSError("connection reset")
+
+    rc = campaign.fetch_weights(
+        tmp_path / "d", manifest=MANIFEST, download=boom, say=lambda _: None
+    )
+    assert rc == 1
+
+
+def test_weights_from_s3_first_checked_against_sha256sums(tmp_path):
+    cache = tmp_path / "boltz-cache"
+    bucket = {**GOOD, "mols.tar": b"MOLS"}  # the bucket's mols.tar is corrupt
+    sums = "".join(f"{_sha(GOOD[n])}  {n}\n" for n in GOOD)
+    sums += f"{'0' * 64}  ../outside\n"
+    argvs = []
+
+    def sync(argv):
+        argvs.append(argv)
+        for name, body in bucket.items():
+            (cache / name).write_bytes(body)
+        (cache / "mols").mkdir()
+        (cache / "SHA256SUMS").write_text(sums)
+        return 0
+
+    (tmp_path / "outside").write_text("not ours")
+    dl = Download()
+    rc = _fetch(cache, dl, prefix="s3://b/sp/boltz-cache/", region="r-1", run=sync)
+    assert rc == 0
+    assert argvs == [["aws", "s3", "sync", "s3://b/sp/boltz-cache/", f"{cache}/",
+                      "--only-show-errors", "--region", "r-1"]]  # fmt: skip
+    # only the file SHA256SUMS rejected comes from Hugging Face
+    assert dl.wrote == ["mols.tar"]
+    assert (cache / "mols.tar").read_bytes() == GOOD["mols.tar"]
+    # mols/ was extracted from the bad tar: gone, so download_boltz2 extracts it again
+    assert not (cache / "mols").exists()
+    assert (tmp_path / "outside").exists()
+
+
+def test_weights_fall_back_to_hugging_face_when_the_sync_fails(tmp_path):
+    dl = Download()
+    assert _fetch(tmp_path / "c", dl, prefix="s3://b/x", run=lambda argv: 1) == 0
+    assert sorted(dl.wrote) == sorted(GOOD)
+
+
+def test_bootstrap_weights_step_and_the_cli(tmp_path, monkeypatch):
+    c = load(tmp_path, [{"name": "b", "kind": "bootstrap", "budget_s": 60}],
+             weights_prefix="s3://bucket/sp/boltz-cache/", region="r-1")  # fmt: skip
+    assert c.weights_prefix == "s3://bucket/sp/boltz-cache"
+    (step,) = [s for s in campaign.build_steps(c, c.stages[0]) if s.tag == "weights"]
+    assert step.argv[-7:] == ["-m", "harness.campaign", "weights", "--prefix",
+                              "s3://bucket/sp/boltz-cache", "--region", "r-1"]  # fmt: skip
+    c = load(tmp_path, [{"name": "b", "kind": "bootstrap", "budget_s": 60}])
+    (step,) = [s for s in campaign.build_steps(c, c.stages[0]) if s.tag == "weights"]
+    assert step.argv[-3:] == ["-m", "harness.campaign", "weights"]
+    env = campaign.stage_env(c, c.stages[0])
+    assert env["BOLTZ_CACHE"] == str(tmp_path / "work" / "boltz-cache")
+    with pytest.raises(campaign.ConfigError, match="weights_prefix: must be an s3://"):
+        load(tmp_path, [shell("a")], weights_prefix="bucket/boltz-cache")
+
+    from harness import pins
+
+    monkeypatch.setattr(pins, "BOLTZ_WEIGHTS", MANIFEST)
+    dl = Download()
+    monkeypatch.setattr(campaign, "_boltz_download", dl)
+    monkeypatch.setenv("BOLTZ_CACHE", str(tmp_path / "bc"))
+    assert campaign.main(["weights"]) == 0 and dl.calls == 1
+    conf = tmp_path / "bc" / "boltz2_conf.ckpt"
+    assert conf.read_bytes() == GOOD["boltz2_conf.ckpt"]
+    monkeypatch.delenv("BOLTZ_CACHE")
+    assert campaign.main(["weights"]) == 2
+
+
+# ---------------------------------------------------------------------------- core release
+
+
+def test_coordinated_campaign_releases_its_cores_once_whatever_the_outcome(tmp_path):
+    """#134 window 10: without `sp core<N>: done (core <N> released)` core 2 sat idle 50 min."""
+    pending = tmp_path / "work" / campaign.RELEASE_PENDING
+    for rcs, want in (([0], 0), ([1], 1)):
+        c = _coord(tmp_path, [shell("a")], lane="spx")
+        (tmp_path / "locks" / "CHIP_LOCK.md").unlink(missing_ok=True)
+        clock = Clock()
+        seen: list[str] = []
+
+        def hook(inner, env, seen=seen):
+            seen.append(pending.read_text())
+
+        r = runner(c, Fake(clock, rcs=rcs, hook=hook), clock)
+        assert r.run() == want
+        spx = [x.replace("sp ", "spx ") for x in RELEASED]
+        assert seen == ["".join(x + "\n" for x in spx)]
+        assert _released(tmp_path / "locks") == spx
+        assert not pending.exists()  # run.sh's finish trap has nothing left to write
+        r._release_cores()
+        assert len(_released(tmp_path / "locks")) == 2
+
+    def stop(inner, env):
+        raise campaign.Interrupted(15)
+
+    (tmp_path / "locks" / "CHIP_LOCK.md").unlink()
+    c = _coord(tmp_path, [shell("a")])
+    clock = Clock()
+    assert runner(c, Fake(clock, hook=stop), clock).run() == 143
+    assert _released(tmp_path / "locks") == RELEASED
+
+
+def test_exclusive_campaign_writes_no_release_lines(tmp_path):
+    c = load(tmp_path, [shell("a")], coordinated={"cpu_sets": {2: "0,6"}})
+    clock = Clock()
+    assert runner(c, Fake(clock), clock).run() == 0
+    assert not (tmp_path / "work" / campaign.RELEASE_PENDING).exists()
+
+
+def test_cores_command_records_the_release_lines(tmp_path):
+    out = tmp_path / "state" / "core-release.pending"
+
+    def cores(block: Path) -> int:
+        return campaign.main(["cores", str(block), "--out", str(out)])
+
+    assert cores(BLOCKS / "example-trn2-block.yaml") == 0
+    assert out.read_text().splitlines() == RELEASED
+    # not a valid campaign: only the coordinated section counts
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("campaign: x\nstages: nope\ncoordinated: {cpu_sets: {2: '0'}}\n")
+    assert cores(bad) == 0
+    assert out.read_text() == "sp core2: done (core 2 released)\n"
+    assert cores(tmp_path / "missing.yaml") == 2
 
 
 @needs_timeout
