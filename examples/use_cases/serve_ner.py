@@ -223,13 +223,16 @@ def run(config: dict | None = None) -> dict[str, Any]:
     return metrics
 
 
-def serve(config: dict | None = None, port: int = 8080) -> None:
+def serve(
+    config: dict | None = None, port: int = 8080, host: str = "127.0.0.1"
+) -> None:
     """Keep the compiled model up behind a minimal HTTP endpoint (``POST /predict``).
 
     Each request's batch is padded up to a configured bucket size (and every text to
     ``max_length``), so the server only ever runs the shapes it warmed up -- no compiles at request
     time. Requests larger than the biggest bucket are split. stdlib only; a teaching sketch, not a
-    production server.
+    production server: no auth or TLS, so it listens on localhost unless ``host`` says otherwise
+    (``SERVE_HOST=0.0.0.0`` exposes it on every interface; put a real server in front first).
     """
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -269,7 +272,7 @@ def serve(config: dict | None = None, port: int = 8080) -> None:
     for b in cfg.batch_sizes:  # warm every bucket before taking traffic
         predict(_texts_for(b))
     print(
-        f'🛰  serving on :{port} (device={backend}); POST {{"texts": [...]}} to /predict'
+        f'🛰  serving on {host}:{port} (device={backend}); POST {{"texts": [...]}} to /predict'
     )
 
     class Handler(BaseHTTPRequestHandler):
@@ -285,14 +288,15 @@ def serve(config: dict | None = None, port: int = 8080) -> None:
             self.end_headers()
             self.wfile.write(payload)
 
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
 def main() -> None:
     """CLI entrypoint; SERVE_SMOKE runs a tiny CPU configuration.
 
     SERVE_DEVICE picks the backend (auto | neuron | xla | cpu | cuda), SERVE_CHECKPOINT serves a
-    save_pretrained() directory, and SERVE_PORT keeps the model up over HTTP after measuring.
+    save_pretrained() directory, and SERVE_PORT keeps the model up over HTTP after measuring
+    (on localhost; SERVE_HOST picks another interface).
     """
     cfg: dict[str, Any] = {}
     if os.environ.get("SERVE_SMOKE"):
@@ -309,7 +313,11 @@ def main() -> None:
         cfg["checkpoint"] = os.environ["SERVE_CHECKPOINT"]
     print(json.dumps(run(cfg), indent=2))
     if os.environ.get("SERVE_PORT"):
-        serve(cfg, port=int(os.environ["SERVE_PORT"]))
+        serve(
+            cfg,
+            port=int(os.environ["SERVE_PORT"]),
+            host=os.environ.get("SERVE_HOST", "127.0.0.1"),
+        )
 
 
 if __name__ == "__main__":
