@@ -6,7 +6,8 @@
 # ref, set up the venv (RUNBOOK-A0 step 5; a private venv on shared boxes, #107), then run
 # `python -m harness.campaign run`. On every exit path the completion file is written LAST, after
 # the log upload, so spored (on_complete: terminate) or --shutdown ends a box we own. Nothing is
-# ever shut down in coordinated mode (the shared box is not ours).
+# ever shut down in coordinated mode (the shared box is not ours). With --keep-on-fail a failed
+# run writes <completion file>.failed instead and does not shut down: the box lives to its TTL.
 #
 #   bash infra/campaign/run.sh --block example-trn2-block --harness-sha SHA --fork-ref REF \
 #     --s3-prefix s3://BUCKET/sp --neff-prefix s3://BUCKET/sp/neff --msa-prefix s3://BUCKET/sp/msas \
@@ -30,6 +31,7 @@
 #   --region R            SP_REGION
 #   --deadline T          SP_DEADLINE       ISO-8601 UTC, or +<N>h / +<N>m counted from boot
 #   --completion-file F   SP_COMPLETION_FILE  default /var/tmp/sp-campaign.done
+#   --keep-on-fail        SP_KEEP_ON_FAIL=1 rc != 0: write F.failed, not F, and no --shutdown
 #   --shutdown            SP_SHUTDOWN=1     shut down at the end (infra/launch.py hosts have no spored)
 #   --no-sync             SP_NO_SYNC=1      no S3 uploads
 #   --dry-run             SP_DRY_RUN=1      print the plan; clone, install and write nothing
@@ -55,10 +57,11 @@ while [ $# -gt 0 ]; do
     --region) SP_REGION=$2; shift ;;
     --deadline) SP_DEADLINE=$2; shift ;;
     --completion-file) SP_COMPLETION_FILE=$2; shift ;;
+    --keep-on-fail) SP_KEEP_ON_FAIL=1 ;;
     --shutdown) SP_SHUTDOWN=1 ;;
     --no-sync) SP_NO_SYNC=1 ;;
     --dry-run) SP_DRY_RUN=1 ;;
-    -h|--help) sed -n '2,35p' "$SELF"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$SELF"; exit 0 ;;
     *) echo "run.sh: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -70,7 +73,7 @@ export SP_WORK=${SP_WORK:-/home/ubuntu/sp-campaign} SP_PYTHON=${SP_PYTHON:-} SP_
 export SP_S3_PREFIX=${SP_S3_PREFIX:-} SP_NEFF_PREFIX=${SP_NEFF_PREFIX:-} SP_MSA_PREFIX=${SP_MSA_PREFIX:-}
 export SP_REGION=${SP_REGION:-} SP_DEADLINE=${SP_DEADLINE:-} SP_SHUTDOWN=${SP_SHUTDOWN:-0}
 export SP_COMPLETION_FILE=${SP_COMPLETION_FILE:-/var/tmp/sp-campaign.done} SP_NO_SYNC=${SP_NO_SYNC:-0}
-export SP_DRY_RUN=${SP_DRY_RUN:-0} SP_HOST_CPUS=${SP_HOST_CPUS:-0,1,6,7}
+export SP_DRY_RUN=${SP_DRY_RUN:-0} SP_HOST_CPUS=${SP_HOST_CPUS:-0,1,6,7} SP_KEEP_ON_FAIL=${SP_KEEP_ON_FAIL:-0}
 [ "$SP_PLATFORM" = gpu ] && : "${SP_ROLE:=g7e}"
 export SP_ROLE=${SP_ROLE:-trn2}
 [ "$SP_MODE" = coordinated ] && : "${SP_PRIVATE_VENV:=1}"
@@ -83,6 +86,7 @@ W=$SP_WORK
 NAME=$(basename "${SP_BLOCK:-campaign}" .yaml)
 LOG=$W/logs/run.sh.$NAME.log
 CAMPAIGN_DONE=$W/state/$NAME.done
+RELEASE=$W/state/core-release.pending   # harness.campaign RELEASE_PENDING: core-release lines still owed
 BN=$W/boltz-neuron
 RG=(); [ -n "$SP_REGION" ] && RG=(--region "$SP_REGION")
 TS=(); [ "$SP_MODE" = coordinated ] && TS=(nice -n 19 taskset -c "$SP_HOST_CPUS")   # host-only work
@@ -92,14 +96,28 @@ chip() {  # CHIP_LOCK.md line on a shared box: <ISO8601Z> sp <scope>: <message>
   if [ "$SP_MODE" = coordinated ] && [ "$SP_DRY_RUN" != 1 ]; then echo "$(now) sp $1" >> "$SP_LOCK_DIR/CHIP_LOCK.md"; fi
 }
 die() { echo "FATAL: $1"; exit "${2:-1}"; }
+traversable() {  # make each ancestor of $1 searchable by us, top down and only where it is not
+  local d=$1 up=()
+  while d=$(dirname "$d"); [ "$d" != / ] && [ "$d" != . ]; do up=("$d" ${up[@]+"${up[@]}"}); done
+  for d in ${up[@]+"${up[@]}"}; do
+    [ -x "$d" ] || { echo "making $d traversable (o+x)"; sudo -n chmod o+x "$d"; } || return 1
+  done
+}
+
+# Off-box compile host (x86, no Trainium; #134 test 2026-12-01): torch_neuronx imports only in compile-only
+# mode. Exported for the whole run (setup and every campaign step: the bootstrap's weights and import
+# checks too, window 10); a stage's own env (NEURON_LOGICAL_NC_CONFIG from its lnc) still wins.
+DEVICELESS=0
+if [ "$SP_PLATFORM" = neuron ] && ! ls /dev/neuron* >/dev/null 2>&1; then
+  DEVICELESS=1
+  export TORCH_NEURONX_COMPILE_ONLY=1 NEURON_PLATFORM_TARGET_OVERRIDE=trn2 \
+    NEURON_RT_FAKE_INSTANCE_TYPE=trn2.48xlarge NEURON_LOGICAL_NC_CONFIG=${NEURON_LOGICAL_NC_CONFIG:-2} NKI_ENABLE_TRACE_CACHE=0
+fi
 
 # ---- internal: the venv setup, timed by harness.stages as stage "setup" ----------------------
 if [ "${SP_INTERNAL_SETUP:-0}" = 1 ]; then
-  if [ "$SP_PLATFORM" = neuron ] && ! ls /dev/neuron* >/dev/null 2>&1; then
-    # Off-box compile host (x86, no Trainium; #134 test 2026-12-01): torch_neuronx imports only in compile-only
-    # mode, and the DLAMI venv and its editable /source-repos torch-neuronx belong to another user.
-    export TORCH_NEURONX_COMPILE_ONLY=1 NEURON_PLATFORM_TARGET_OVERRIDE=trn2 \
-      NEURON_RT_FAKE_INSTANCE_TYPE=trn2.48xlarge NEURON_LOGICAL_NC_CONFIG=${NEURON_LOGICAL_NC_CONFIG:-2} NKI_ENABLE_TRACE_CACHE=0
+  if [ "$DEVICELESS" = 1 ]; then
+    # the DLAMI venv and its editable /source-repos torch-neuronx belong to another user
     for d in "$NEURON_VENV" "/source-repos/$(basename "$NEURON_VENV")"; do
       if [ -d "$d" ] && [ ! -w "$d" ]; then sudo -n chown -R "$(id -u):$(id -g)" "$d" || exit 2; fi
     done
@@ -130,18 +148,27 @@ finish() {
   if [ "$SP_MODE" = coordinated ]; then  # a campaign killed with -9 cannot drop its want_x itself
     rm -f "$SP_LOCK_DIR/chip.want_x.sp"
     ls "$SP_LOCK_DIR"/chip.want_x.* >/dev/null 2>&1 || rm -f "$SP_LOCK_DIR/chip.want_x"
+    if [ -s "$RELEASE" ]; then  # nor release its cores: the runner removes the file once it has
+      while IFS= read -r line; do echo "$(now) $line" >> "$SP_LOCK_DIR/CHIP_LOCK.md"; done < "$RELEASE"
+      rm -f "$RELEASE"
+    fi
   fi
   chip "host: campaign $NAME run.sh end rc=$rc"
   if [ -n "$SP_S3_PREFIX" ] && [ "$SP_NO_SYNC" != 1 ] && command -v aws >/dev/null; then
     timeout 120 aws s3 cp "$LOG" "$SP_S3_PREFIX/logs/$NAME/run.sh.log" --only-show-errors ${RG[@]+"${RG[@]}"} || true
   fi
-  mkdir -p "$(dirname "$SP_COMPLETION_FILE")" 2>/dev/null
-  if [ -s "$CAMPAIGN_DONE" ]; then
-    cp "$CAMPAIGN_DONE" "$SP_COMPLETION_FILE.tmp" && mv -f "$SP_COMPLETION_FILE.tmp" "$SP_COMPLETION_FILE"
-  else
-    printf '{"campaign": "%s", "rc": %d, "stage": "run.sh", "finished": "%s"}\n' "$NAME" "$rc" "$(now)" > "$SP_COMPLETION_FILE"
+  local out=$SP_COMPLETION_FILE keep=0
+  if [ "$SP_KEEP_ON_FAIL" = 1 ] && [ "$rc" != 0 ]; then  # spored does not watch this name
+    keep=1 out=$SP_COMPLETION_FILE.failed
+    echo "keep-on-fail: writing $out instead of the completion file; the box stays up until its TTL"
   fi
-  if [ "$SP_SHUTDOWN" = 1 ] && [ "$SP_MODE" != coordinated ]; then
+  mkdir -p "$(dirname "$out")" 2>/dev/null
+  if [ -s "$CAMPAIGN_DONE" ]; then
+    cp "$CAMPAIGN_DONE" "$out.tmp" && mv -f "$out.tmp" "$out"
+  else
+    printf '{"campaign": "%s", "rc": %d, "stage": "run.sh", "finished": "%s"}\n' "$NAME" "$rc" "$(now)" > "$out"
+  fi
+  if [ "$SP_SHUTDOWN" = 1 ] && [ "$SP_MODE" != coordinated ] && [ "$keep" = 0 ]; then
     sudo -n shutdown -h +1 "sp campaign $NAME finished rc=$rc" || shutdown -h +1 || true
   fi
   exit "$rc"
@@ -155,7 +182,10 @@ trap 'forward; [ -n "$CPID" ] || exit 130' INT
 
 if [ "$SP_DRY_RUN" != 1 ]; then
   # The work dir is part of every NEFF key (#134): keep the trn2 box's path (/home/ubuntu/...) on any host.
-  if ! mkdir -p "$W" 2>/dev/null; then sudo -n mkdir -p "$W" && sudo -n chown "$(id -u):$(id -g)" "$W"; fi
+  # The DLAMI's own ubuntu user has a 750 home, so another spawn user also needs its ancestors searchable.
+  if ! mkdir -p "$W" 2>/dev/null; then
+    sudo -n mkdir -p "$W" && sudo -n chown "$(id -u):$(id -g)" "$W" && traversable "$W"
+  fi
   mkdir -p "$W/logs" "$W/state" || die "cannot create $W"
   rm -f "$CAMPAIGN_DONE"
   exec > >(tee -a "$LOG") 2>&1
@@ -200,6 +230,12 @@ export R
 if [ -f "$SP_BLOCK" ]; then BLOCK_PATH=$(cd "$(dirname "$SP_BLOCK")" && pwd)/$(basename "$SP_BLOCK")
 else BLOCK_PATH=$R/infra/campaign/blocks/${SP_BLOCK%.yaml}.yaml; fi
 chip "host: campaign $NAME run.sh start (setup is host-only: nice 19, CPUs $SP_HOST_CPUS)"
+if [ "$SP_MODE" = coordinated ] && [ "$SP_DRY_RUN" != 1 ]; then
+  # Owe the core-release lines from now on, so a setup failure releases the cores too. Best effort: the
+  # system python3 may lack PyYAML, and the runner records them again when it starts.
+  PYTHONPATH=$R python3 -P -m harness.campaign cores "$BLOCK_PATH" --out "$RELEASE" 2>/dev/null \
+    || echo "core-release lines: recorded once the campaign starts"
+fi
 
 if [ "$SP_MODE" = exclusive ] && [ -r /proc/uptime ] && [ "$SP_DRY_RUN" != 1 ]; then
   PYTHONPATH=$R python3 -P -m harness.stages boot --out "$W/stages.json" --role "$SP_ROLE" || echo "boot record failed"
@@ -237,6 +273,10 @@ else
     echo "$STAMP" > "$W/state/setup.ok"
   fi
 fi
+# The venv's bin on PATH for the whole campaign: neuronx-cc lives there, and torch_neuronx spawns it
+# by name (window 10: every compile failed with "posix_spawn failed" without it).
+case "$PY" in */*) VENV_BIN=$(dirname "$PY"); export PATH="$VENV_BIN:$PATH"; echo "PATH starts with $VENV_BIN" ;; esac
+[ "$DEVICELESS" = 1 ] && echo "no /dev/neuron*: compile-only env for the whole run"
 if [ "$SP_DRY_RUN" != 1 ]; then
   "$PY" -c "import yaml" 2>/dev/null || "$PY" -m pip install -q pyyaml || die "no pyyaml for $PY"
 fi

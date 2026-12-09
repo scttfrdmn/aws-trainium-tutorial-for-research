@@ -37,13 +37,16 @@ import concurrent.futures as cf
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import statistics
+import subprocess
 import sys
 import threading
 import time
@@ -54,6 +57,7 @@ from typing import Any
 
 import yaml
 
+from harness import pins
 from harness import run as hrun
 from harness import stages as hstages
 
@@ -77,8 +81,11 @@ LOCK_TIMEOUT_RC = 75  # flock -E: the lock was not acquired in time
 TIMEOUT_RCS = (124, 137)
 OK_STATUSES = ("ok", "resumed", "excluded", "not-needed")
 SHARED_STEP_MAX_S = 1140  # 19 min
+# under the work dir; run.sh's finish trap writes these lines if the runner could not
+RELEASE_PENDING = Path("state") / "core-release.pending"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 PLACEHOLDER_RE = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
+REPO_REF = re.compile(r"\{(repo_[a-z0-9_]+)\}")  # {repo_<name>}: a checkout from repos
 PLACEHOLDER_TOKEN = re.compile(r"<([A-Z][A-Z0-9_]+)>")
 ENV_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 PROFILE_ENV = {"NEURON_RT_INSPECT_SYS_TRACE_MAX_EVENTS_PER_NC": "30000000"}  # window 9
@@ -244,6 +251,7 @@ class Campaign:
     neff_prefix: str = ""
     neff_tag: str = "neff"
     msa_prefix: str = ""
+    weights_prefix: str = ""  # s3://.../boltz-cache: bootstrap syncs the weights first
     region: str = ""
     completion_file: Path = Path("/var/tmp/sp-campaign.done")
     targets_json: Path = HERE / "targets" / "targets.json"
@@ -292,7 +300,7 @@ TOP_KEYS = {
     "campaign", "platform", "mode", "role", "deadline", "margin_min", "kill_margin_min",
     "work", "s3_prefix", "neff_prefix", "neff_tag", "msa_prefix", "region", "completion_file",
     "targets_json", "inputs", "repos", "defaults", "stages", "coordinated",
-    "max_shapes_per_worker", "timeout_bin", "note",
+    "max_shapes_per_worker", "timeout_bin", "note", "weights_prefix",
 }  # fmt: skip
 COORD_KEYS = {
     "lock_dir", "lane", "windows", "cpu_sets", "host_cpus", "shared_step_max_s",
@@ -455,7 +463,7 @@ def load(
     c.work = Path(g("work", "/home/ubuntu/sp-campaign")).expanduser()
     if ov.get("python"):
         c.python = shlex.split(ov["python"])
-    for key in ("s3_prefix", "neff_prefix", "msa_prefix"):
+    for key in ("s3_prefix", "neff_prefix", "msa_prefix", "weights_prefix"):
         val = str(g(key, "") or "").rstrip("/")
         if val and not val.startswith("s3://"):
             errs.append(f"{key}: must be an s3:// URI, got {val!r}")
@@ -533,8 +541,13 @@ def validate(c: Campaign, errs: list[str]) -> None:
     known: set[str] | None = None
     if c.targets_json.exists():
         known = {t["id"] for t in json.loads(c.targets_json.read_text())["targets"]}
+    have = set(context(c))  # repo_root and {repo_<name>} for every configured repo
     for i, st in enumerate(c.stages):
         w = f"stage {st.name}"
+        texts = [*st.run, *st.args, *st.env.values(), *st.outputs, str(st.check or "")]
+        for ref in sorted({r for t in texts for r in REPO_REF.findall(t)} - have):
+            # fill() would leave it as is, and the step would fail on the box (#134, window 10)
+            errs.append(f"{w}: {{{ref}}} names a repo that is not in repos")
         if known is not None:
             unknown = sorted({*st.targets, *(t for g in st.groups for t in g)} - known)
             if unknown:
@@ -893,7 +906,6 @@ def _step_args(st: Stage, ctx: dict[str, str], **per: Any) -> list[str]:
 
 
 def _bootstrap_steps(c: Campaign, st: Stage, ctx: dict[str, str]) -> list[Step]:
-    py = shlex.join(c.python)
     steps: list[Step] = []
     for name, r in c.repos.items():
         if not r.get("url"):
@@ -947,15 +959,140 @@ def _bootstrap_steps(c: Campaign, st: Stage, ctx: dict[str, str]) -> list[Step]:
         "print('MSAs missing:', *m) if m else print('MSAs ok'); sys.exit(1 if m else 0)"
     )
     steps.append(Step("check_msas", [*c.python, "-c", check_msas], host=True))
-    weights = (
-        f"{py} -c 'import os, pathlib; from boltz.main import download_boltz2; "
-        'c = pathlib.Path(os.environ["BOLTZ_CACHE"]); c.mkdir(parents=True, exist_ok=True); '
-        "download_boltz2(c)'"
-    )
-    steps.append(Step("weights", _sh(weights), host=True))
+    # into $BOLTZ_CACHE: S3 first if weights_prefix is set, then download_boltz2; checked
+    # against pins.BOLTZ_WEIGHTS (fetch_weights)
+    weights = [*c.python, "-m", "harness.campaign", "weights"]
+    if c.weights_prefix:
+        weights += ["--prefix", c.weights_prefix]
+        if c.region:
+            weights += ["--region", c.region]
+    steps.append(Step("weights", weights, host=True))
     for i, cmd in enumerate(st.run):
         steps.append(Step(f"run{i + 1}", _sh(fill(cmd, shell_ctx(ctx))), host=True))
     return steps
+
+
+# --------------------------------------------------------------------------------------------
+# Boltz weights (the bootstrap's weights step)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 23), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def weights_problems(
+    cache: Path, manifest: dict[str, dict[str, Any]]
+) -> dict[str, str]:
+    """Pinned weight files that are missing or wrong: name -> the problem (size, then sha256)."""
+    bad: dict[str, str] = {}
+    for name, pin in manifest.items():
+        p = cache / name
+        if not p.is_file():
+            bad[name] = "missing"
+        elif p.stat().st_size != pin["bytes"]:
+            bad[name] = f"{p.stat().st_size} bytes, expected {pin['bytes']}"
+        elif pin.get("sha256") and _sha256(p) != pin["sha256"]:
+            bad[name] = "sha256 differs from the pin"
+    return bad
+
+
+def _sums_problems(cache: Path) -> list[str]:
+    """Files listed in cache/SHA256SUMS (sha256sum format) whose sha256 differs."""
+    root = cache.resolve()
+    bad = []
+    for line in (cache / "SHA256SUMS").read_text().splitlines():
+        m = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line.strip())
+        if not m:
+            continue
+        p = (cache / m.group(2)).resolve()
+        if root in p.parents and p.is_file() and _sha256(p) != m.group(1).lower():
+            bad.append(m.group(2))
+    return bad
+
+
+def _discard(cache: Path, name: str) -> None:
+    """Delete a bad weight file; a bad mols.tar also takes the mols/ extracted from it."""
+    with contextlib.suppress(FileNotFoundError):
+        (cache / name).unlink()
+    if Path(name).parts[:1] in (("mols.tar",), ("mols",)):
+        shutil.rmtree(cache / "mols", ignore_errors=True)
+        with contextlib.suppress(FileNotFoundError):
+            (cache / "mols.tar").unlink()
+
+
+def _boltz_download(cache: Path) -> None:
+    from boltz.main import download_boltz2  # the venv's boltz; only this step needs it
+
+    download_boltz2(cache)
+
+
+def _rc(argv: list[str]) -> int:
+    try:
+        return subprocess.run(argv, check=False).returncode
+    except OSError as exc:
+        print(f"{argv[0]}: {exc}", flush=True)
+        return 127
+
+
+def fetch_weights(
+    cache: Path,
+    *,
+    prefix: str = "",
+    region: str = "",
+    manifest: dict[str, dict[str, Any]] | None = None,
+    download: Callable[[Path], None] | None = None,
+    run: Callable[[list[str]], int] = _rc,
+    say: Callable[[str], None] = lambda m: print(m, flush=True),
+) -> int:
+    """Fetch the Boltz weights into `cache` and check them; 0 if every pinned file matches.
+
+    With `prefix` (s3://.../boltz-cache) the weights are synced from S3 first, and the files a
+    SHA256SUMS there lists are checked. Then download_boltz2 fetches what is missing. Every file
+    is checked against pins.BOLTZ_WEIGHTS (size, and sha256 where pinned). A wrong file is
+    deleted, also before the download, which would otherwise keep a partial file left by a
+    killed attempt (#134); the download then runs once more before the step fails.
+    """
+    manifest = pins.BOLTZ_WEIGHTS if manifest is None else manifest
+    download = download or _boltz_download
+    cache.mkdir(parents=True, exist_ok=True)
+    if prefix:
+        src = prefix.rstrip("/") + "/"
+        argv = ["aws", "s3", "sync", src, f"{cache}/", "--only-show-errors"]
+        rc = run(argv + (["--region", region] if region else []))
+        if rc != 0:
+            say(f"weights: S3 sync from {prefix} exited {rc}; Hugging Face next")
+        if (cache / "SHA256SUMS").is_file():
+            sums = _sums_problems(cache)
+            for name in sums:
+                say(f"weights: {name} does not match SHA256SUMS: deleted")
+                _discard(cache, name)
+            if not sums:
+                say("weights: SHA256SUMS ok")
+    bad = weights_problems(cache, manifest)
+    for attempt in (1, 2):
+        for name, why in bad.items():
+            if why != "missing":
+                say(f"weights: {name}: {why}: deleted")
+            _discard(cache, name)
+        if attempt == 2:
+            say("weights: downloading once more")
+        try:
+            download(cache)
+        except Exception as exc:  # a failed download is then checked like a partial one
+            say(f"weights: download failed: {exc!r}")
+        bad = weights_problems(cache, manifest)
+        if not bad:
+            say(f"weights ok: {', '.join(manifest)} in {cache}")
+            return 0
+    for name, why in bad.items():
+        say(f"weights: {name}: {why}")
+        _discard(cache, name)
+    say("weights: still wrong after a second download; bootstrap fails")
+    return 1
 
 
 def archive_name(c: Campaign, st: Stage, lnc: int) -> str:
@@ -1126,6 +1263,25 @@ class ChipLocks:
                 (self.dir / "chip.want_x").unlink()
 
 
+def release_lines(co: Coordinated) -> list[str]:
+    """CHIP_LOCK.md lines, after the timestamp, that hand the lane's cores back at its end.
+
+    The coordinator's lanes wait for `<ISO8601Z> <lane> core<N>: done (core <N> released)`
+    (#134, window 10: core 2 sat idle for 50 min without it). One per core in cpu_sets.
+    """
+    return [f"{co.lane} core{n}: done (core {n} released)" for n in sorted(co.cpu_sets)]
+
+
+def write_release_pending(path: Path, co: Coordinated) -> None:
+    """Record the release lines for run.sh's finish trap, which writes them if we cannot."""
+    lines = release_lines(co)
+    if not lines:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(x + "\n" for x in lines))
+
+
 # --------------------------------------------------------------------------------------------
 # runner
 
@@ -1201,6 +1357,7 @@ class Runner:
         self.abort = threading.Event()
         self._mu = threading.Lock()
         self._current: tuple[Stage, float] | None = None  # the stage running now
+        self._cores_released = False
 
     # ---- logging -------------------------------------------------------------------------
     def say(self, msg: str) -> None:
@@ -1258,6 +1415,8 @@ class Runner:
             d.mkdir(parents=True, exist_ok=True)
         if c.mode == "coordinated":
             (c.work / "home").mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(OSError):  # for a kill -9: run.sh writes them then
+                write_release_pending(c.work / RELEASE_PENDING, c.coordinated)
         try:
             self.say(
                 f"campaign {c.name} start: mode={c.mode} deadline={iso(c.deadline)} "
@@ -1285,6 +1444,7 @@ class Runner:
                 self._record(st, "interrupted", rc, t0, self.now(), [])
         finally:
             self._release()
+            self._release_cores()
             self._campaign_record(started, rc)
             self._final_sync()
             self.chip("host", f"campaign {c.name} end rc={rc}")
@@ -1391,6 +1551,16 @@ class Runner:
             self.locks.release_exclusive()
             self.chip("chip", "EXCLUSIVE released")
         self.hold_window = None
+
+    def _release_cores(self) -> None:
+        """Coordinated: log each cpu_sets core as released, once, whatever the outcome."""
+        if not self.locks or self._cores_released:
+            return
+        self._cores_released = True
+        with contextlib.suppress(OSError):
+            for n in sorted(self.c.coordinated.cpu_sets):
+                self.locks.log(f"core{n}", f"done (core {n} released)")
+            (self.c.work / RELEASE_PENDING).unlink(missing_ok=True)
 
     def _cores(self, st: Stage, win: Window | None) -> list[int | None]:
         backend = st.backend or self.c.platform
@@ -2043,6 +2213,21 @@ def main(argv: Sequence[str] | None = None, executor: Executor = hrun.execute) -
         "--template", type=Path, default=HERE / "infra" / "campaign" / "userdata.sh"
     )
     u.add_argument("--set", nargs="+", default=[], metavar="NAME=VALUE")
+    wt = sub.add_parser(
+        "weights",
+        help="bootstrap: fetch the Boltz weights and check them against the pins",
+    )
+    wt.add_argument("--cache", type=Path, help="default $BOLTZ_CACHE")
+    wt.add_argument(
+        "--prefix", default="", help="s3://.../boltz-cache: sync from it first"
+    )
+    wt.add_argument("--region", default="")
+    co = sub.add_parser(
+        "cores",
+        help="coordinated: record the core-release lines for run.sh's finish trap",
+    )
+    co.add_argument("config", type=Path)
+    co.add_argument("--out", type=Path, required=True)
     ns = ap.parse_args(argv)
 
     if ns.cmd == "compare":
@@ -2054,6 +2239,21 @@ def main(argv: Sequence[str] | None = None, executor: Executor = hrun.execute) -
         res = identical(ns.a, ns.b, ns.pattern)
         print(json.dumps(res))
         return 0 if res["ok"] else 3
+    if ns.cmd == "weights":
+        cache = ns.cache or os.environ.get("BOLTZ_CACHE")
+        if not cache:
+            print("weights: --cache or BOLTZ_CACHE is required", file=sys.stderr)
+            return 2
+        return fetch_weights(Path(cache), prefix=ns.prefix, region=ns.region)
+    if ns.cmd == "cores":  # the raw YAML only: this must work before a config error too
+        try:
+            raw = yaml.safe_load(ns.config.read_text())
+            co = raw.get("coordinated") if isinstance(raw, dict) else None
+            write_release_pending(ns.out, _parse_coordinated(co or {}, [], {}))
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+            print(f"cores: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if ns.cmd in ("render", "userdata"):
         try:
             sys.stdout.write(render(ns.template.read_text(), _pairs(ns.set, "--set")))
