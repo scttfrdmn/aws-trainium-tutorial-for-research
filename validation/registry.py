@@ -47,6 +47,9 @@ class Example:
     # Device backend a full run must actually use ("neuron" = TorchNeuron, "xla" = PyTorch/XLA). The
     # harness fails a run whose example reports a different backend (e.g. a silent CPU fallback).
     backend: str = "neuron"
+    # Whether XLA_EXAMPLES derives a `<key>_xla` twin. False for TorchNeuron-only examples (e.g.
+    # serving on Trn2/Trn3, where PyTorch/XLA inference ended in Neuron 2.34).
+    xla_twin: bool = True
 
     def __post_init__(self) -> None:
         """Reject an unknown gate kind or backend at registry-definition time."""
@@ -248,6 +251,29 @@ EXAMPLES: tuple[Example, ...] = (
         est_runtime_min=40.0,
         description="CrystaLLM-style char GPT: composition → crystal-structure CIF (TorchNeuron).",
     ),
+    Example(
+        key="serve_ner",
+        module="examples.use_cases.serve_ner",
+        entrypoint="run",
+        instances=("trn2.3xlarge",),
+        # Serving the NER token classifier with TorchNeuron (#25): eager and torch.compile, fp32.
+        # Gated on fidelity to a CPU fp32 reference (1 - relative L2 error of the logits): fp32 on
+        # the device should be ~1e-5 off, so 0.99 catches a broken serving path without being
+        # flaky. Latency and first-call (compile) cost are reported, not gated.
+        thresholds={"logit_fidelity": 0.99},
+        smoke_config={
+            "device": "cpu",
+            "model_name": "hf-internal-testing/tiny-random-bert",
+            "batch_sizes": (1, 2),
+            "warmup_iters": 1,
+            "timed_iters": 3,
+        },
+        full_config={"device": "neuron"},
+        est_runtime_min=6.0,
+        description="Serving the NER token classifier on Trn2/Trn3: TorchNeuron eager + torch.compile (TorchNeuron).",
+        # PyTorch/XLA inference ended on Trn2/Trn3 in Neuron 2.34; Inf2 serving is complete_workflow.
+        xla_twin=False,
+    ),
 )
 
 # Examples that are NOT in the single-process auto-registry above because they require a multi-process
@@ -357,7 +383,9 @@ def _xla_variant(ex: Example) -> Example:
 
 
 # The optional PyTorch/XLA path (torch-neuronx 2.9): the only path on Trn1. Own coverage line.
-XLA_EXAMPLES: tuple[Example, ...] = tuple(_xla_variant(ex) for ex in EXAMPLES)
+XLA_EXAMPLES: tuple[Example, ...] = tuple(
+    _xla_variant(ex) for ex in EXAMPLES if ex.xla_twin
+)
 
 # Registry keys of artifacts written before #121 re-keyed the registry, mapped to today's keys.
 # (Artifacts with no variant at all were the then-default XLA runs; see canonical_key.)

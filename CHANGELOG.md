@@ -10,6 +10,24 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Added (Trn2/Trn3 serving path on TorchNeuron, #25)
+- **`examples/use_cases/serve_ner.py`** serves the NER token classifier (`bert-base-cased`, NCBI
+  labels) on Trn2/Trn3 with TorchNeuron, in eager mode and with `torch.compile(backend="neuron")`.
+  - XLA `trace()` inference ended on Trn2/Trn3 in Neuron 2.34, and vLLM Neuron can't serve
+    classifiers, so this is AWS's recommended route for this kind of model.
+  - It measures fidelity against a CPU fp32 reference: `logit_fidelity`, gated at ≥ 0.99, plus
+    token agreement. It also measures the first-call (compile) cost and p50/p95 latency at batch
+    sizes 1 and 8, timed end to end.
+  - An optional stdlib HTTP endpoint (`SERVE_PORT`) pads every request to fixed-shape batch
+    buckets and warms them all first, so no request triggers a compile.
+  - `SERVE_CHECKPOINT` serves your own `save_pretrained` weights.
+  - The CPU smoke runs pass, with the tiny test model and with `bert-base-cased`.
+- **Registry:** `serve_ner` is a counted TorchNeuron default with no XLA twin (new `Example.xla_twin`
+  field), because XLA inference on Trn2/Trn3 ended. VALIDATED.md coverage is 6/7 until its first
+  hardware run, which is scheduled in the Neuron 2.34 window.
+- **Docs:** a new `serve_ner.md`. The README, VERSION_MATRIX, main tutorial §6 and the
+  complete_workflow README now point at it instead of "not in this tutorial yet".
+
 ### Changed (Neuron SDK 2.34.0 refresh: docs, #147)
 - **The docs now target Neuron 2.34.0 (2026-11-30).** Component versions follow the 2.34 release
   notes:

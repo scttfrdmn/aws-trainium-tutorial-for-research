@@ -453,9 +453,11 @@ compilation doesn't need a NeuronCore), and keep shapes static so you compile on
 > `torch.compile(backend="neuron")`, still public beta. The `torch_neuronx.trace()` flow below is the
 > [PyTorch/XLA](#optional-pytorchxla-trn1-and-libraries-that-need-it) inference path, not the
 > TorchNeuron default. It still runs on **Inf2/Trn1**, which is where this example serves, but it has
-> been in maintenance mode there (critical fixes only) since Neuron 2.31. A Trn2/Trn3 serving path on
-> TorchNeuron isn't in this tutorial yet; it's tracked in
-> [#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25). See the
+> been in maintenance mode there (critical fixes only) since Neuron 2.31. For Trn2/Trn3, serve the
+> same kind of model on TorchNeuron with
+> [`serve_ner.py`](../examples/use_cases/serve_ner.md) (eager or `torch.compile`, fixed shapes;
+> hardware validation pending,
+> [#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25)). See the
 > [Inferentia vs Trainium decision guide](../VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference).
 
 ### End-to-End Example: Climate Model Training and Deployment

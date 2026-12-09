@@ -99,6 +99,7 @@ name:
   path; `s3://` is rejected) and `NEURON_COMPILE_CACHE_URL` on `--backend xla`.
 - **Coverage:** all 6 single-device examples are validated on TorchNeuron (`antibody_affinity_slm` on
   its 5-seed mean, in fp32), and all 6 on PyTorch/XLA, on Neuron 2.33.38; the 2.34 re-run is pending.
+  The serving example `serve_ner` (TorchNeuron only) is pending its first hardware run.
   See [`VALIDATED.md`](VALIDATED.md).
 
 **What changed in TorchNeuron 2.34** (from AWS's release notes; not yet re-measured here):
@@ -146,8 +147,9 @@ inference option in maintenance mode**, not the forward-looking platform.
   and TorchNeuron eager or `torch.compile(backend="neuron")` for other models. The NxD Inference APIs
   and PyTorch/XLA inference ended on Trn2/Trn3 in 2.34. vLLM Neuron's pooling support is `embed` only,
   so a token classifier like this tutorial's BERT NER model needs the TorchNeuron route
-  ([#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25) tracks the
-  tutorial's Trn2 serve path).
+  ([`serve_ner.py`](examples/use_cases/serve_ner.md) is the tutorial's Trn2 serve path; hardware
+  validation pending,
+  [#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25)).
 - You're standing up a **new production service** intended to last.
 - You want training and inference on one chip family.
 

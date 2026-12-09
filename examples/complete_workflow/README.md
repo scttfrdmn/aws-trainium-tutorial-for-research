@@ -2,8 +2,9 @@
 
 > **XLA path (Trn1 → Inf2).** Unlike the other examples, which run on TorchNeuron by default, this
 > pipeline uses PyTorch/XLA end to end: it trains on Trn1 (`trn1.32xlarge` by default) and serves on
-> Inf2 with `torch_neuronx.trace()`, both XLA-only. A Trn2/Trn3 serving path is tracked in
-> [issue #25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25).
+> Inf2 with `torch_neuronx.trace()`, both XLA-only. For Trn2/Trn3, see the TorchNeuron serving
+> example [`serve_ner.py`](../use_cases/serve_ner.md) (hardware validation pending,
+> [issue #25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25)).
 >
 > **Training is on an unsupported stack; serving is in maintenance mode.** AWS hasn't supported
 > PyTorch/XLA for training on Trainium since Neuron 2.30 (it still works, without fixes), and Trn1
@@ -71,9 +72,9 @@ split. `torch_neuronx.trace()` is the **PyTorch/XLA inference** path, which AWS 
 **Trn2/Trn3 in Neuron 2.34** (NxD Inference ended there too). It remains the serving path on
 **Inf2/Trn1**, which is what this example uses, in maintenance mode since Neuron 2.31. On Trn2/Trn3
 the alternative for a BERT classifier like this one is TorchNeuron, eager or
-`torch.compile(backend="neuron")`, still AWS public beta in Neuron 2.34. This example doesn't cover
-it yet; adding and validating that path is
-[issue #25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25). vLLM Neuron
+`torch.compile(backend="neuron")`, still AWS public beta in Neuron 2.34. That path is
+[`serve_ner.py`](../use_cases/serve_ner.md), a separate example (hardware validation pending,
+[issue #25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25)). vLLM Neuron
 (0.32.0.1.3.0, GA for LLMs in Neuron 2.34) isn't an option either: its pooling support is `embed`
 only, with no `classify` or `token_classify`, so it can't serve this sequence classifier or the NER
 example's token classifier. See the

@@ -64,6 +64,12 @@ show off "the shape the hardware wants" from the [utilization spike](cv_utilizat
 | 7 | [Antibody affinity SLM](antibody_affinity_slm.py) | Protein / drug discovery | ESM-2 protein LM → binding-affinity regression on real antibody sequences (Spearman) | ✅ TorchNeuron (fp32): 5-seed mean Spearman 0.43 (trn2.3xlarge; bf16 failed the gate). ✅ XLA: 5-seed mean Spearman 0.41 (trn2.3xlarge) |
 | 8 | [Crystal-CIF SLM](crystal_cif_slm.py) | Materials science | CrystaLLM-style char GPT generating crystal structures from a composition (perplexity + pymatgen validity) | ✅ validated: TorchNeuron (trn2.3xlarge, gated `inv_val_perplexity` 0.577); XLA (0.576 on trn1.2xlarge and trn2.3xlarge) |
 
+### Serving on Trn2/Trn3
+
+| # | Example | Domain | Teaches | Status |
+|---|---|---|---|---|
+| 9 | [Serve the NER classifier](serve_ner.md) | Inference | serving a fine-tuned token classifier on TorchNeuron (eager vs `torch.compile`): fidelity vs CPU, first-call compile cost, p50/p95 latency, fixed-shape batch buckets, a minimal HTTP endpoint | ⏳ pending hardware (trn2.3xlarge, Neuron 2.34; #25) |
+
 Each has a companion `.md` with prerequisites, "what you'll learn," run instructions, and an honest
 validation record. Most expose a CPU **smoke path** (e.g. `NER_SMOKE=1` / `CV_SMOKE=1`) so you can
 prove the code runs before paying for hardware:
