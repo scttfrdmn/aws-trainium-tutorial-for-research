@@ -29,6 +29,7 @@ def test_defaults_are_torchneuron_on_trn2():
         "distill_ner_slm",
         "antibody_affinity_slm",
         "crystal_cif_slm",
+        "serve_ner",
     ]
     for ex in (*registry.EXAMPLES, *registry.TORCHNEURON_EXTRAS):
         assert ex.backend == "neuron" and ex.full_config["device"] == "neuron"
@@ -38,7 +39,9 @@ def test_defaults_are_torchneuron_on_trn2():
     assert registry.get("antibody_affinity_slm").full_config["autocast_bf16"] is False
 
 
-@pytest.mark.parametrize("ex", registry.EXAMPLES, ids=lambda e: e.key)
+@pytest.mark.parametrize(
+    "ex", [e for e in registry.EXAMPLES if e.xla_twin], ids=lambda e: e.key
+)
 def test_xla_entry_derived_from_default(ex):
     """Each default has a ``<key>_xla`` twin: same module, gates, smoke and seeds; XLA device."""
     xla = registry.get(f"{ex.key}_xla")
@@ -161,7 +164,7 @@ def test_legacy_artifacts_render_into_todays_rows(tmp_path: Path, monkeypatch):
     assert (
         "| `ner_biomedical_xla` | ✅ passed | trn1.2xlarge" in out and "0.8480" in out
     )
-    assert "**Coverage: 1/6" in out and "**XLA coverage: 1/6" in out
+    assert "**Coverage: 1/7" in out and "**XLA coverage: 1/6" in out
     assert out.index("## TorchNeuron") < out.index("## PyTorch/XLA")
 
 
@@ -269,3 +272,12 @@ def test_cache_url_maps_to_the_backend_cache(capsys):
     ]
     assert roh.main(xla) == 0
     assert "NEURON_COMPILE_CACHE_URL=s3://b/c" in capsys.readouterr().out
+
+
+def test_serving_entry_is_torchneuron_only():
+    """serve_ner (#25) is a TorchNeuron default with no XLA twin: XLA inference ended on Trn2/Trn3."""
+    ex = registry.get("serve_ner")
+    assert ex in registry.EXAMPLES and not ex.xla_twin
+    assert registry.get("serve_ner_xla") is None
+    assert ex.thresholds == {"logit_fidelity": 0.99}
+    assert ex.full_config == {"device": "neuron"}

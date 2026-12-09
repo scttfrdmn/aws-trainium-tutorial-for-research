@@ -115,8 +115,9 @@ requests didn't get capacity in our tests.
 ### Using Trn2
 
 **`trn2.3xlarge` is the default instance.** It runs TorchNeuron, this tutorial's default path.
-[`VALIDATED.md`](../VALIDATED.md) shows all 6 single-device examples passing on it on TorchNeuron
-(`antibody_affinity_slm` on its 5-seed mean), and all 6 on the
+[`VALIDATED.md`](../VALIDATED.md) shows all 6 single-device training examples passing on it on
+TorchNeuron (`antibody_affinity_slm` on its 5-seed mean; the new `serve_ner` serving example is
+pending its first run), and all 6 on the
 optional PyTorch/XLA path across `trn1.2xlarge` and `trn2.3xlarge`. What to know before you plan a Trn2
 run:
 

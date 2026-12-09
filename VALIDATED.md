@@ -2,13 +2,13 @@
 
 This file is **generated** by `validation/render_status.py` from the provenance artifacts in `validation/results/`. Do not edit by hand. Each row reflects a real run on real Neuron hardware (or marks the example as not-yet-validated).
 
-_Last rendered: 2026-12-01_
+_Last rendered: 2026-12-08_
 
 ## TorchNeuron (default path; Trn2/Trn3)
 
-The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+, `device="neuron"`; public beta as of Neuron SDK 2.33). These are the runs the coverage line counts.
+The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+, `device="neuron"`; public beta as of Neuron SDK 2.34). These are the runs the coverage line counts.
 
-**Coverage: 6/6 examples validated on hardware.**
+**Coverage: 6/7 examples validated on hardware.**
 
 | Example | Status | Instance | Neuron SDK | torch-neuronx | Key metric | Wall clock | Commit | When |
 |---------|--------|----------|-----------|---------------|-----------|-----------|--------|------|
@@ -24,6 +24,7 @@ The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+
 | `antibody_affinity_slm` | ✅ passed (mean) | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | spearman=0.4302±0.0912 (n=5, gate: mean) | 117.72s | 722bc2d | 2026-12-01 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 168.13s | 722bc2d | 2026-12-01 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 255.84s | 88b7edc | 2026-10-27 |
+| `serve_ner` | ⚠️ unvalidated | — | — | — | — | — | — | — |
 
 ### More TorchNeuron configurations
 

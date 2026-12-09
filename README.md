@@ -12,7 +12,8 @@ A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This
 > ✅ **Hardware-validated on real Trainium.** On the default path, **TorchNeuron**, **all 6
 > single-device examples are auto-validated on `trn2.3xlarge`** (Neuron SDK 2.33.38, torch-neuronx
 > 2.14.3.0.1; the 2.34 re-run is pending), each with a captured provenance artifact
-> (`antibody_affinity_slm` on its 5-seed mean, Spearman 0.430±0.091). On the
+> (`antibody_affinity_slm` on its 5-seed mean, Spearman 0.430±0.091). The new serving example,
+> [`serve_ner`](examples/use_cases/serve_ner.md), is pending its first hardware run. On the
 > optional **PyTorch/XLA** path (torch-neuronx 2.9.0.2.15, also on Neuron 2.33.38) **all 6 are
 > validated** across `trn1.2xlarge` and `trn2.3xlarge`. The **multi-process examples** (`qwen3_lora`,
 > `ddp_ner`, `tp_full_finetune`) are validated by manual `torchrun` launch: `ddp_ner` runs native DDP
@@ -56,8 +57,8 @@ A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This
 >   AWS's recommended serving path on Trn2/Trn3. Its pooling support is `embed` only, so it can't serve
 >   this tutorial's BERT token classifier; for non-LLM models AWS recommends TorchNeuron eager or
 >   `torch.compile(backend="neuron")`, still beta
->   ([#25](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/25) tracks the
->   tutorial's Trn2 serve path). Inferentia2 remains GA and useful for cost-optimized,
+>   ([`serve_ner.py`](examples/use_cases/serve_ner.md) is the tutorial's Trn2 serve path; hardware
+>   validation pending, #25). Inferentia2 remains GA and useful for cost-optimized,
 >   latency-sensitive, smaller-model inference, but new work should generally target **Trainium2
 >   (Trn2)**. See the
 >   [Inferentia decision guide](VERSION_MATRIX.md#-when-to-use-inferentia2-vs-trainium2-for-inference).
