@@ -267,8 +267,8 @@ that runs on both backends from one script.
 
 > **Validated on Trn2.** The smoke check below (eager and `torch.compile`) passed on a real
 > `trn2.3xlarge` on Neuron 2.34 (`torch-neuronx` 2.14.3.1) and 2.33 (`torch-neuronx` 2.14.3.0.1).
-> On 2.34, 6 of the 7 TorchNeuron examples pass, including the serving example; antibody misses
-> its mean gate there (#155). See [`VALIDATED.md`](../VALIDATED.md). Most measurements below were
+> On 2.34, all 7 TorchNeuron examples pass, including the serving example and antibody after its
+> learning-rate fix (#155). See [`VALIDATED.md`](../VALIDATED.md). Most measurements below were
 > taken on 2.33 and name the SDK they ran on; [best practices](trainium_development_best_practices.md#what-changed-in-neuron-234)
 > lists what 2.34 changes. The setup commands come from AWS's
 > [TorchNeuron quickstart](https://awsdocs-neuron.readthedocs-hosted.com/en/latest/torch/get-started/quickstart-torch-neuron.html)

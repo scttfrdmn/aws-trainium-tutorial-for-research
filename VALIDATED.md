@@ -2,7 +2,7 @@
 
 This file is **generated** by `validation/render_status.py` from the provenance artifacts in `validation/results/`. Do not edit by hand. Each row reflects a real run on real Neuron hardware (or marks the example as not-yet-validated).
 
-_Last rendered: 2026-12-09_
+_Last rendered: 2026-12-10_
 
 ## TorchNeuron (default path; Trn2/Trn3)
 
@@ -10,7 +10,7 @@ The tutorial's default path: AWS's native PyTorch backend (`torch-neuronx` 2.13+
 
 **Coverage: 7/7 examples validated on hardware.**
 
-On the latest Neuron release run (tools 2.34.29): 6/7 pass. Not passing there: `antibody_affinity_slm`.
+On the latest Neuron release run (tools 2.34.29): 7/7 pass.
 
 | Example | Status | Instance | Neuron tools | torch-neuronx | Key metric | Wall clock | Commit | When |
 |---------|--------|----------|-----------|---------------|-----------|-----------|--------|------|
@@ -29,6 +29,7 @@ On the latest Neuron release run (tools 2.34.29): 6/7 pass. Not passing there: `
 | `distill_ner_slm` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | student_f1=0.5890 | 131.23s | ab4a6a5 | 2026-12-09 |
 | `antibody_affinity_slm` | ✅ passed (mean) | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | spearman=0.4302±0.0912 (n=5, gate: mean) | 117.72s | 722bc2d | 2026-12-01 |
 | `antibody_affinity_slm` | ❌ failed (mean) | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | spearman=0.3833±0.0400 (n=10, gate: mean) | 106.12s | ab4a6a5 | 2026-12-09 |
+| `antibody_affinity_slm` | ✅ passed (mean) | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | spearman=0.6892±0.0650 (n=5, gate: mean) | 103.09s | 9144233 | 2026-12-10 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 168.13s | 722bc2d | 2026-12-01 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.33.38 | 2.14.3.0.1+b1b6c66 | inv_val_perplexity=0.5766 | 255.84s | 88b7edc | 2026-10-27 |
 | `crystal_cif_slm` | ✅ passed | trn2.3xlarge | 2.34.29 | 2.14.3.1.4+c2c6277 | inv_val_perplexity=0.5766 | 130.81s | ab4a6a5 | 2026-12-09 |

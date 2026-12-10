@@ -92,17 +92,18 @@ def _group_rows(rows: list[dict]) -> list[list[dict]]:
     """Split one entry's artifacts into display groups, preserving their order.
 
     Every unseeded artifact is its own group (one row, exactly as before seed sweeps). Seeded
-    artifacts (``seed`` set) on the same instance and Neuron version form a single group, placed
-    where the first of them appears, so a sweep renders as one aggregated row per instance and
-    release (a 2.33 sweep and a 2.34 sweep stay separate rows).
+    artifacts (``seed`` set) on the same instance, Neuron version and code commit form a single
+    group, placed where the first of them appears, so a sweep renders as one aggregated row per
+    instance, release and commit (a 2.33 sweep and a 2.34 sweep stay separate rows, and so do sweeps
+    of the same seeds before and after a config change).
     """
     groups: list[list[dict]] = []
-    seeded: dict[tuple[str | None, str], list[dict]] = {}
+    seeded: dict[tuple[str | None, str, str | None], list[dict]] = {}
     for r in rows:
         if r.get("seed") is None:
             groups.append([r])
             continue
-        k = (r.get("instance_type"), _neuron_version(r))
+        k = (r.get("instance_type"), _neuron_version(r), r.get("commit"))
         if k not in seeded:
             seeded[k] = []
             groups.append(seeded[k])

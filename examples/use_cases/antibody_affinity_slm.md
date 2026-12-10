@@ -101,8 +101,12 @@ on seeds 1–10 ([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-r
 and the same seed gives the same data split, initial weights and batch order on CPU and on
 Trainium. So the 3e-4 result was a property of the config, not of Neuron 2.34.
 
-⏳ **Hardware re-validation at 3e-5 is pending** (the next Trn2 window). Every device result below,
-and every antibody row in [`/VALIDATED.md`](../../VALIDATED.md), was run at the old 3e-4.
+✅ **Hardware-validated at 3e-5.** On `trn2.3xlarge`, Neuron 2.34 (torch-neuronx 2.14.3.1, fp32,
+commit 9144233, 2026-12-10), seeds 1–5 gave Spearman 0.582, 0.754, 0.719, 0.710 and 0.682. That's a
+mean of **0.689 ± 0.065**, passing the 0.40 gate, and every seed clears 0.40 on its own. Pearson is
+0.77–0.85, and training takes about 85 s per seed. Device and CPU (0.678 over seeds 1–10) agree.
+[`/VALIDATED.md`](../../VALIDATED.md) keeps the old 3e-4 rows as history: they're the ones from
+before commit 9144233. The results below are also at 3e-4.
 
 ### TorchNeuron (default path)
 
