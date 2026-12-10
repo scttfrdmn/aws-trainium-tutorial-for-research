@@ -197,8 +197,9 @@ EXAMPLES: tuple[Example, ...] = (
         # a fine-tuned small protein LM on a single AbBibench complex should clear ~0.40 comfortably;
         # gate there so a broken regressor (correlation ~0) fails without being flaky on a hard task.
         thresholds={"spearman": 0.40},
-        # Gated on a 5-seed MEAN, not a single run: on trn2 (2026-10-29) Spearman across seeds 1-5
-        # was 0.41±0.12 (one seed 0.21), so one run passing or failing the 0.40 gate is luck.
+        # Gated on a 5-seed MEAN, not a single run: at the old learning rate (3e-4) Spearman across
+        # seeds varied widely (trn2, 2026-10-29: 0.41±0.12, one seed 0.21). The example now trains at
+        # 3e-5 (#155): CPU fp32 seeds 1-10 0.678±0.069, lowest seed 0.539.
         # The _xla and _bf16 entries inherit both fields via replace().
         default_seeds=(1, 2, 3, 4, 5),
         gate="mean",

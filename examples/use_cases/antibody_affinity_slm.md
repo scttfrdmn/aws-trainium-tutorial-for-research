@@ -84,9 +84,29 @@ a single run clears the gate is mostly luck. The harness runs seeds 1–5 by def
 `VALIDATED.md` as "insufficient seeds". The harness's exit code follows the mean gate too (#144): a
 sweep whose mean passes exits 0 even when single seeds miss.
 
+### The learning-rate fix (December 2026)
+
+The example now trains at **`learning_rate=3e-5`** (it was 3e-4). At 3e-4, full fine-tuning of the
+ESM-2 encoder was unstable, and the example scored about 0.38 everywhere, below its own gate:
+
+| Setting | Seeds | Spearman (mean ± std) |
+|---|---|---:|
+| 3e-4, CPU fp32 | 1–10 | 0.383 ± 0.104 |
+| 3e-4, Neuron 2.34 (`trn2.3xlarge`) | 1–10 | 0.383 ± 0.040 |
+| 3e-5, CPU fp32, tuning | 101–105 | 0.742 ± 0.024 |
+| **3e-5, CPU fp32, confirmed** | **1–10** | **0.678 ± 0.069** (lowest seed 0.539) |
+
+The learning rate was tuned on seeds 101–105 only (3e-4, 1e-4, 5e-5, 3e-5, 2e-5), then confirmed once
+on seeds 1–10 ([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). The CPU run used the same code, packages and seeds as the hardware runs,
+and the same seed gives the same data split, initial weights and batch order on CPU and on
+Trainium. So the 3e-4 result was a property of the config, not of Neuron 2.34.
+
+⏳ **Hardware re-validation at 3e-5 is pending** (the next Trn2 window). Every device result below,
+and every antibody row in [`/VALIDATED.md`](../../VALIDATED.md), was run at the old 3e-4.
+
 ### TorchNeuron (default path)
 
-❌ **On Neuron 2.34 it misses the mean gate.** On `trn2.3xlarge` (torch-neuronx 2.14.3.1, fp32,
+❌ **At the old learning rate (3e-4), on Neuron 2.34, it misses the mean gate.** On `trn2.3xlarge` (torch-neuronx 2.14.3.1, fp32,
 2026-12-09), seeds 1–10 gave a mean Spearman of **0.383 ± 0.040**, below 0.40:
 
 | Seeds | Spearman | Mean |
@@ -102,7 +122,7 @@ exactly, so 2.34's dynamic NKI kernels aren't the cause. Whether 2.34 really sco
 5-seed 0.430 (± 0.091, so a standard error of about 0.04) was a high draw, isn't settled. The gate
 stays at 0.40.
 
-✅ **On Neuron 2.33 it passed on a 5-seed mean** (`trn2.3xlarge`, torch-neuronx 2.14.3, fp32):
+✅ **At 3e-4, on Neuron 2.33, it passed on a 5-seed mean** (`trn2.3xlarge`, torch-neuronx 2.14.3, fp32):
 **Spearman 0.430 ± 0.091**, passing the 0.40 mean gate (seeds 1–5: 0.297,
 0.479, 0.487, 0.375, 0.513; two seeds miss 0.40 on their own, which is why the gate is a mean). The
 harness sweep on 2026-12-01 reproduced the earlier manual run (issue #24) seed for seed. See
