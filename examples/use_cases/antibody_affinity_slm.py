@@ -84,7 +84,10 @@ class AntibodyConfig:
     max_length: int = (
         160  # antibody variable domains are ~110-130 aa; 160 covers them + specials
     )
-    learning_rate: float = 3e-4
+    # 3e-5, not 3e-4: full fine-tuning of the ESM-2 encoder at 3e-4 was unstable (CPU fp32, seeds 1-10:
+    # Spearman 0.383±0.104; Neuron 2.34 the same, 0.383). Tuned on held-out seeds 101-105, 3e-5 gave
+    # 0.742±0.024; confirmed once on seeds 1-10 at 0.678±0.069 (issue #155).
+    learning_rate: float = 3e-5
     warmup_ratio: float = 0.1
     grad_clip: float = 1.0
     test_fraction: float = 0.2

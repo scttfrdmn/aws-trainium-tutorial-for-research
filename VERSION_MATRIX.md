@@ -98,11 +98,11 @@ name:
   only. The harness's `--cache-url` sets `TORCH_NEURONX_NEFF_CACHE_DIR` on `--backend neuron` (a local
   path; `s3://` is rejected) and `NEURON_COMPILE_CACHE_URL` on `--backend xla`.
 - **Coverage:** on Neuron 2.34 (2026-12-09, trn2.3xlarge), 6 of the 7 TorchNeuron examples pass,
-  including the serving example `serve_ner`. `antibody_affinity_slm` passed its 5-seed mean gate on
-  2.33 (0.430) but misses it on 2.34 (0.383 over 10 seeds;
-  [#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155); rerunning with
-  `TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS=0` gave identical seeds). All 6 pass on PyTorch/XLA, on
-  Neuron 2.33. See [`VALIDATED.md`](VALIDATED.md).
+  including the serving example `serve_ner`. `antibody_affinity_slm` missed its gate on 2.34 at its
+  old learning rate (0.383 over 10 seeds, the same as a CPU fp32 run, so not a Neuron regression;
+  [#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). It now trains
+  at 3e-5 (CPU 10-seed mean 0.678), and its hardware re-run is pending. All 6 pass on PyTorch/XLA,
+  on Neuron 2.33 (antibody at the old learning rate). See [`VALIDATED.md`](VALIDATED.md).
 
 **What changed in TorchNeuron 2.34** (from AWS's release notes; not yet re-measured here):
 - Dynamic NKI kernels are on by default for eager scatter/gather/indexing, `AdamW(fused=True)` and

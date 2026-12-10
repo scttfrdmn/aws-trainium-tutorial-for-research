@@ -10,6 +10,16 @@ Project work (milestones, issues, labels) is tracked on
 
 ## [Unreleased]
 
+### Fixed (antibody_affinity_slm learning rate, #155)
+- **antibody_affinity_slm trains at `learning_rate=3e-5`** (it was 3e-4).
+  - A CPU fp32 reference sweep (seeds 1–10, the same code, packages and seeds as the Neuron 2.34
+    runs) scored 0.383 ± 0.104, matching Neuron 2.34's 0.383 ± 0.040. So the gate miss came from
+    the config, not from Neuron: full fine-tuning of the ESM-2 encoder at 3e-4 was unstable.
+  - Tuned on held-out seeds 101–105 (3e-4 / 1e-4 / 5e-5 / 3e-5 / 2e-5 gave 0.421 / 0.636 / 0.686 /
+    0.742 / 0.709), 3e-5 was confirmed once on seeds 1–10: **0.678 ± 0.069**, lowest seed 0.539.
+  - The gate stays at a 0.40 mean. Hardware re-validation at 3e-5 is pending; the existing antibody
+    device rows were all run at 3e-4.
+
 ### Validated (Neuron 2.34 on trn2.3xlarge: 6 of 7 TorchNeuron examples, #147, #25)
 - **The run:** harness run `tn-2.34-20261209T1800Z` on the SDK 2.34.0 DLAMI, with torch-neuronx
   2.14.3.1, neuronx-cc 2.29.16866.0 and commit ab4a6a5, on 2026-12-09, in the trnsci window. Every
