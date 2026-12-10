@@ -10,12 +10,11 @@
 A comprehensive, research-focused tutorial for AWS Trainium and Inferentia. This tutorial provides what researchers and organizations need to leverage AWS Neuron hardware for cost-effective ML research and production deployment.
 
 > ✅ **Hardware-validated on real Trainium.** On the default path, **TorchNeuron**, on
-> `trn2.3xlarge` with **Neuron 2.34** (`torch-neuronx` 2.14.3.1, run 2026-12-09), **6 of the 7
+> `trn2.3xlarge` with **Neuron 2.34** (`torch-neuronx` 2.14.3.1, runs 2026-12-09/10), **all 7
 > single-device examples pass**, each with a captured provenance artifact. That includes the new
-> serving example, [`serve_ner`](examples/use_cases/serve_ner.md). The seventh,
-> `antibody_affinity_slm`, missed its gate on 2.34 at its old learning rate (0.383±0.040 over 10
-> seeds, the same as on CPU). It now trains at 3e-5 (CPU 10-seed mean 0.678), and the hardware
-> re-run is pending
+> serving example, [`serve_ner`](examples/use_cases/serve_ner.md), and `antibody_affinity_slm`
+> after a learning-rate fix: it now scores a 5-seed mean Spearman of 0.689. At its old learning
+> rate it scored 0.383 on CPU and on Neuron alike
 > ([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). On the
 > optional **PyTorch/XLA** path (torch-neuronx 2.9.0.2.15, on Neuron 2.33) **all 6 are
 > validated** across `trn1.2xlarge` and `trn2.3xlarge`. The **multi-process examples** (`qwen3_lora`,

@@ -97,12 +97,13 @@ name:
   (default `/tmp/neff_cache`), with no S3 cache. So the S3 compile-cache lesson applies to PyTorch/XLA
   only. The harness's `--cache-url` sets `TORCH_NEURONX_NEFF_CACHE_DIR` on `--backend neuron` (a local
   path; `s3://` is rejected) and `NEURON_COMPILE_CACHE_URL` on `--backend xla`.
-- **Coverage:** on Neuron 2.34 (2026-12-09, trn2.3xlarge), 6 of the 7 TorchNeuron examples pass,
-  including the serving example `serve_ner`. `antibody_affinity_slm` missed its gate on 2.34 at its
-  old learning rate (0.383 over 10 seeds, the same as a CPU fp32 run, so not a Neuron regression;
-  [#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). It now trains
-  at 3e-5 (CPU 10-seed mean 0.678), and its hardware re-run is pending. All 6 pass on PyTorch/XLA,
-  on Neuron 2.33 (antibody at the old learning rate). See [`VALIDATED.md`](VALIDATED.md).
+- **Coverage:** on Neuron 2.34 (2026-12-09/10, trn2.3xlarge), all 7 TorchNeuron examples pass,
+  including the serving example `serve_ner`. `antibody_affinity_slm` passes after a learning-rate
+  fix, 3e-4 to 3e-5: its 5-seed mean is 0.689. At 3e-4 it scored 0.383 on Neuron and on CPU alike,
+  so the miss came from the config and wasn't a Neuron regression
+  ([#155](https://github.com/scttfrdmn/aws-trainium-tutorial-for-research/issues/155)). All 6 pass
+  on PyTorch/XLA, on Neuron 2.33 (antibody at the old learning rate). See
+  [`VALIDATED.md`](VALIDATED.md).
 
 **What changed in TorchNeuron 2.34** (from AWS's release notes; not yet re-measured here):
 - Dynamic NKI kernels are on by default for eager scatter/gather/indexing, `AdamW(fused=True)` and

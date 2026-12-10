@@ -238,3 +238,29 @@ def test_sweeps_on_different_neuron_releases_stay_separate(tmp_path: Path, monke
     assert "**Coverage: 1/" in out
     assert "On the latest Neuron release run (tools 2.34.29): 0/" in out
     assert "Not passing there: `ner_biomedical`" in out
+
+
+def test_sweeps_of_the_same_seeds_on_different_commits_stay_separate(
+    tmp_path: Path, monkeypatch
+):
+    """Re-running seeds after a config change (new commit) adds a row instead of pooling seeds."""
+    from validation import render_status
+
+    ex = registry.get("ner_biomedical")
+    for commit, f1 in (("aaaaaaa", 0.70), ("bbbbbbb", 0.85)):
+        for seed in (1, 2, 3):
+            ValidationResult(
+                example=ex.module,
+                variant=ex.key,
+                status="passed" if f1 >= 0.75 else "failed",
+                instance_type="trn2.3xlarge",
+                seed=seed,
+                metrics={"eval_f1": f1},
+                versions={"neuron_sdk": "2.34.29"},
+                commit=commit,
+            ).write(tmp_path / commit)
+    monkeypatch.setattr(render_status, "RESULTS_DIR", tmp_path)
+    rows = _ex_rows(render_status.render(), ex.key)
+    assert len(rows) == 2
+    assert "aaaaaaa" in rows[0] and "❌ failed (3/3 seeds)" in rows[0]
+    assert "bbbbbbb" in rows[1] and "✅ passed" in rows[1] and "(n=3)" in rows[1]

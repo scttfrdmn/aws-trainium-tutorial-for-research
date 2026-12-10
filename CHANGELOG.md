@@ -17,8 +17,12 @@ Project work (milestones, issues, labels) is tracked on
     the config, not from Neuron: full fine-tuning of the ESM-2 encoder at 3e-4 was unstable.
   - Tuned on held-out seeds 101–105 (3e-4 / 1e-4 / 5e-5 / 3e-5 / 2e-5 gave 0.421 / 0.636 / 0.686 /
     0.742 / 0.709), 3e-5 was confirmed once on seeds 1–10: **0.678 ± 0.069**, lowest seed 0.539.
-  - The gate stays at a 0.40 mean. Hardware re-validation at 3e-5 is pending; the existing antibody
-    device rows were all run at 3e-4.
+  - The gate stays at a 0.40 mean.
+  - **Hardware re-validated** on trn2.3xlarge, Neuron 2.34 (run
+    `tn-2.34-20261210T2156Z-antibody-lr3e-5`, commit 9144233): seeds 1–5 averaged **0.689 ± 0.065**,
+    with every seed passing on its own. All 7 TorchNeuron examples now pass on 2.34.
+  - VALIDATED.md now also groups seed sweeps by code commit, so re-running the same seeds after a
+    config change adds a row instead of pooling the two configs.
 
 ### Validated (Neuron 2.34 on trn2.3xlarge: 6 of 7 TorchNeuron examples, #147, #25)
 - **The run:** harness run `tn-2.34-20261209T1800Z` on the SDK 2.34.0 DLAMI, with torch-neuronx
