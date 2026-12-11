@@ -29,6 +29,12 @@ Opt-in, `--target boltz` only, the GPU-tuned row's hooks, installed before the C
 
 Other targets refuse both: the CPU oracle stays stock, and boltz-neuron has its own flags
 (BOLTZ_NEURON_SKIP_NULL_GUIDANCE; it compiles its score model itself).
+
+Off-box NEFF warming (`TORCH_NEURONX_COMPILE_ONLY=1`, #134): Boltz's output writers are dropped.
+Nothing runs on a device there, so the "predictions" are not real; on SDK 2.34 the fused-fp32
+step hands BoltzWriter a garbage atom mask after every graph has compiled, and the writer's
+ValueError turned a complete compile into a failed step. Writing happens after the model, so the
+NEFFs (and their cache keys) are unchanged.
 """
 
 from __future__ import annotations
@@ -301,6 +307,20 @@ class StepDump:
         return path
 
 
+COMPILE_ONLY_FLAG = "TORCH_NEURONX_COMPILE_ONLY"
+WRITER_MODULE = "boltz.data.write.writer"  # BoltzWriter, BoltzAffinityWriter
+
+
+def compile_only() -> bool:
+    """True for a torch-neuronx compile-only run (off-box NEFF warming): no device executes."""
+    return os.environ.get(COMPILE_ONLY_FLAG, "").strip() == "1"
+
+
+def drop_writers(callbacks: list[Any]) -> list[Any]:
+    """`callbacks` without Boltz's output writers (compile-only runs; see the module docstring)."""
+    return [cb for cb in callbacks if type(cb).__module__ != WRITER_MODULE]
+
+
 def install(
     recorder: TimingRecorder,
     fp32_cpu: bool,
@@ -345,9 +365,17 @@ def install(
             )
 
     orig = pl.Trainer.__init__
+    skip_writers = compile_only()
+    if skip_writers:
+        print(
+            f"[harness] {COMPILE_ONLY_FLAG}=1: Boltz output writers skipped (nothing runs on a device)",
+            flush=True,
+        )
 
     def _init(self: Any, *args: Any, **kwargs: Any) -> None:
         cbs = list(kwargs.get("callbacks") or [])
+        if skip_writers:
+            cbs = drop_writers(cbs)
         kwargs["callbacks"] = [
             _Timing(),
             *cbs,
