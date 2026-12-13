@@ -441,7 +441,8 @@ def load(
             return ov[key]
         return expand_env(raw.get(key, default), environ)
 
-    name = raw.get("campaign")
+    # expanded like the other globals: one block can serve several hosts (#162)
+    name = g("campaign")
     if not name or not NAME_RE.match(str(name)):
         errs.append("campaign: a name matching " + NAME_RE.pattern + " is required")
         name = "campaign"

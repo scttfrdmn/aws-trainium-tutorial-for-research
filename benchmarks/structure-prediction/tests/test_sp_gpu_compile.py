@@ -547,3 +547,71 @@ def test_g7e_tuned_spawn_config_renders(capsys):
         res |= {r} if isinstance(r, str) else set(r)
     bucket = "arn:aws:s3:::sp-structure-prediction-uw2-a4269e"
     assert {bucket, f"{bucket}/sp/*"} <= res and "arn:aws:s3:::*" not in res
+
+
+# ---------------------------------------------------------------- matched-vintage GPUs (#162)
+def _stage_view(c):
+    return [(s.name, s.kind, s.workers, s.seeds, s.ds, s.args, s.groups, s.budget_s, s.timeout_s, s.run)
+            for s in c.stages]  # fmt: skip
+
+
+@pytest.mark.parametrize("role", ["p5-h100", "g6e-l40s"])
+def test_gpu_tuned_block_is_the_g7e_protocol_under_its_own_name(role, monkeypatch):
+    from harness import campaign
+
+    monkeypatch.setenv("SP_ROLE", role)
+    c = campaign.load(CAMPAIGN / "blocks" / "gpu-tuned.yaml", {"deadline": "+5h"})
+    g = campaign.load(CAMPAIGN / "blocks" / "g7e-tuned.yaml", {"deadline": "+5h"})
+    # its own campaign name (results prefix), never g7e-tuned's
+    assert (c.name, c.role) == (f"{role}-tuned", role)
+    assert c.platform == "gpu" and c.mode == "exclusive" and not c.placeholders
+    # the same stages, args, seeds and env as the published g7e rows; only the g7e-specific
+    # published-row compare is gone
+    assert _stage_view(c) == _stage_view(g)
+    assert [s.env for s in c.stages] == [s.env for s in g.stages]
+    st = {s.name: s for s in c.stages}
+    assert not st["rows_gpu_stock"].check and st["rows_gpu_stock"].args == [
+        "--gpu-share"
+    ]
+
+
+def test_gpu_tuned_block_default_role(monkeypatch):
+    from harness import campaign
+
+    monkeypatch.delenv("SP_ROLE", raising=False)
+    c = campaign.load(CAMPAIGN / "blocks" / "gpu-tuned.yaml", {"deadline": "+5h"})
+    assert (c.name, c.role) == ("gpu-tuned", "gpu")
+
+
+def test_gpu_tuned_spawn_config_renders(capsys):
+    from harness import campaign
+
+    path = CAMPAIGN / "spawn" / "gpu-tuned.yaml"
+    body = "\n".join(ln.split("#", 1)[0] for ln in path.read_text().splitlines())
+    names = set(campaign.PLACEHOLDER_TOKEN.findall(body))
+    assert names == {"ROLE", "REGION", "GPU_DLAMI_AMI_ID", "RENDERED_USERDATA"}
+    sets = [
+        "ROLE=p5-h100",
+        "REGION=us-east-2",
+        "GPU_DLAMI_AMI_ID=ami-0123",
+        "RENDERED_USERDATA=/x/ud.sh",
+    ]
+    assert campaign.main(["render", "--template", str(path), "--set", *sets]) == 0
+    doc = yaml.safe_load(capsys.readouterr().out)
+    assert set(doc) <= LAGOTTO_KEYS, set(doc) - LAGOTTO_KEYS
+    assert (doc["name"], doc["tags"]["Role"]) == ("sp-p5-h100-tuned", "p5-h100-tuned")
+    assert (doc["on_complete"], doc["ttl"]) == ("terminate", "5h")
+    assert doc["completion_file"] == "/var/tmp/sp-campaign.done"
+    g = yaml.safe_load(
+        campaign.render(
+            (CAMPAIGN / "spawn" / "g7e-tuned.yaml").read_text(),
+            {
+                "REGION": "us-east-2",
+                "GPU_DLAMI_AMI_ID": "ami-0123",
+                "RENDERED_USERDATA": "/x/ud.sh",
+            },
+        )
+    )
+    assert (
+        doc["iam_policy_document"] == g["iam_policy_document"]
+    )  # the same scoped bucket policy
