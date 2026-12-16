@@ -867,6 +867,108 @@ def test_fallback_not_needed_when_the_cache_hits(tmp_path):
     assert len(fake.steps()) == 1
 
 
+def test_when_ok_validation(tmp_path):
+    bad = [
+        shell("gate"),
+        shell("a", when={"stage": "later", "ok": True}),
+        shell("b", when={"stage": "gate", "ok": "yes"}),
+        shell("c", when={"stage": "gate", "ok": True, "miss_rate_above": 0.1}),
+        shell("d", when={"stage": "gate"}),
+        shell("e", when={"stage": "e", "ok": True}),
+        shell("later"),
+    ]  # fmt: skip
+    with pytest.raises(campaign.ConfigError) as ei:
+        load(tmp_path, bad)
+    msg = str(ei.value)
+    assert "stage a: when.stage must name an earlier stage" in msg
+    assert "stage b: when.ok must be true or false" in msg
+    assert "stage c: when needs exactly one of miss_rate_above, ok" in msg
+    assert "stage d: when needs exactly one of miss_rate_above, ok" in msg
+    assert "stage e: when.stage must name an earlier stage" in msg
+    # an ok-gated device stage still needs its own targets (only the NEFF-check fallback borrows shapes)
+    with pytest.raises(
+        campaign.ConfigError, match="targets are required for kind compile"
+    ):
+        load(
+            tmp_path,
+            [
+                shell("gate"),
+                {
+                    "name": "x",
+                    "kind": "compile",
+                    "lnc": 2,
+                    "budget_s": 60,
+                    "when": {"stage": "gate", "ok": True},
+                },
+            ],
+        )
+
+
+@pytest.mark.parametrize(
+    "gate_rc, ran", [(0, ["arm_v3", "both"]), (3, ["arm_nov3", "both"])]
+)
+def test_when_ok_picks_one_arm(tmp_path, gate_rc, ran):
+    c = load(tmp_path, [
+        shell("gate", "gatecmd"),
+        shell("arm_v3", "v3cmd", when={"stage": "gate", "ok": True}),
+        shell("arm_nov3", "nov3cmd", when={"stage": "gate", "ok": False}),
+        shell("both", "bothcmd"),
+    ])  # fmt: skip
+    clock = Clock()
+    fake = Fake(clock, rcs=[gate_rc, 0, 0])
+    runner(c, fake, clock).run()
+    st = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]
+    assert st["gate"]["status"] == ("ok" if gate_rc == 0 else "failed")
+    names = {"v3cmd": "arm_v3", "nov3cmd": "arm_nov3", "bothcmd": "both"}
+    assert [names[x[-1]] for x in fake.steps() if x[-1] in names] == ran
+    other = ({"arm_v3", "arm_nov3"} - set(ran)).pop()
+    assert st[other]["status"] == "not-needed"
+    assert "when: gate" in st[other]["reason"]
+
+
+def test_when_ok_false_runs_if_the_gate_did_not_run(tmp_path):
+    c = load(tmp_path, [
+        shell("gate", "gatecmd"),
+        shell("arm_v3", "v3cmd", when={"stage": "gate", "ok": True}),
+        shell("arm_nov3", "nov3cmd", when={"stage": "gate", "ok": False}),
+    ])  # fmt: skip
+    clock = Clock()
+    fake = Fake(clock)
+    r = runner(c, fake, clock, skip={"gate"})
+    r.run()
+    assert r.records["gate"]["status"] == "excluded"
+    assert r.records["arm_v3"]["status"] == "not-needed"
+    assert [x[-1] for x in fake.steps()] == ["nov3cmd"]
+
+
+def test_when_ok_resumed_gate_counts_as_ok(tmp_path):
+    stages = [
+        shell("gate", "gatecmd"),
+        shell("arm_v3", "v3cmd", when={"stage": "gate", "ok": True}),
+        shell("arm_nov3", "nov3cmd", when={"stage": "gate", "ok": False}),
+    ]  # fmt: skip
+    c = load(tmp_path, stages)
+    clock = Clock()
+    runner(c, Fake(clock, rcs=[0, 1]), clock).run()  # gate ok, arm_v3 fails
+    fake = Fake(clock)
+    runner(load(tmp_path, stages), fake, clock, resume=True).run()
+    assert [x[-1] for x in fake.steps()] == ["v3cmd"]
+
+
+def test_plan_schedules_the_ok_true_arm_only(tmp_path):
+    c = load(tmp_path, [
+        shell("gate", budget_s=600),
+        shell("arm_v3", budget_s=1200, when={"stage": "gate", "ok": True}),
+        shell("arm_nov3", budget_s=1200, when={"stage": "gate", "ok": False}),
+        shell("tail", budget_s=600),
+    ])  # fmt: skip
+    rows = {r["stage"]: r for r in campaign.plan(c, T0)}
+    assert rows["arm_v3"]["start"] == T0 + 600
+    assert rows["arm_nov3"]["start"] == T0 + 1800
+    assert rows["tail"]["start"] == T0 + 1800
+    assert rows["arm_v3"]["conditional"] and rows["arm_nov3"]["conditional"]
+
+
 # ---------------------------------------------------------------------------- sync, records
 
 

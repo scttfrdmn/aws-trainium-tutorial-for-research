@@ -50,7 +50,10 @@ the shared-box locks, then the CPU set, then `timeout --foreground --kill-after=
 command. A timeout or a signal takes the whole process tree. A `check` command runs after a
 stage's steps and fails the stage on a non-zero exit. `on_fail: stop` skips the remaining
 stages except those marked `always: true`. `when: {stage: X, miss_rate_above: R}` runs a stage
-only if the NEFF check X missed more than R.
+only if the NEFF check X missed more than R. `when: {stage: X, ok: true}` runs it only if the earlier
+stage X ended ok (or was resumed as ok); `ok: false` only if X did not (failed, incomplete, skipped,
+excluded). A pair of them picks one arm from the result of a gate stage, unattended; the dry-run
+plan schedules the `ok: true` arm.
 
 **Deadline guard.** A stage starts only if `now + budget_s` is no later than the deadline minus
 `margin_min` (default 45). No step runs past the deadline minus `kill_margin_min` (default 10),
