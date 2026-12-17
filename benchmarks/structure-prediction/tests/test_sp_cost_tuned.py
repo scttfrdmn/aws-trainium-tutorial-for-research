@@ -99,10 +99,10 @@ def test_tuned_rows_are_separate_labelled_primary_platforms(tmp_path):
     assert p1["tuning"] is None and p1["port_rev"] == "aaaaaaa"
     # the off-valued run is the same platform as the plain one (one result per seed kept)
     assert p1["seeds"] == "0,1" and "2 superseded run(s) not used" in p1["note"]
-    assert set(t1) == set(COST_COLUMNS) and t1["schema"] == COST_SCHEMA == "sp-cost/1.4"
+    assert set(t1) == set(COST_COLUMNS) and t1["schema"] == COST_SCHEMA == "sp-cost/1.5"
     out = tmp_path / "c.csv"
     ct.write_csv(rows, out)
-    assert out.read_text().splitlines()[0].endswith(",port_rev,tuning")
+    assert out.read_text().splitlines()[0].endswith(",port_rev,tuning,price_share")
 
 
 def test_shared_gpu_tuned_label_and_tuning_from_the_result_env(tmp_path):
@@ -219,3 +219,58 @@ def test_batch_columns_use_directory_runs_with_the_same_tuning(tmp_path):
         == 2
     )
     assert m["trn2.3xlarge neuron LNC=2 x4"]["batch_targets"] is None
+
+
+def _p5en(root, visible, model_s=6.0, vcpus=192, pinned=24):
+    for s in (0, 1):
+        for tid, tok in (("T1", 100), ("T2", 200)):
+            write_result(root, tid, s, backend="gpu", lnc=None, workers=4, tokens=tok,
+                         model_s=model_s, inst="p5en.48xlarge", od=80.0, spot=40.0)  # fmt: skip
+    gpus = [{"name": "NVIDIA H200", "memory": "143771 MiB", "driver": "580", "bus": str(i)}
+            for i in range(8)]  # fmt: skip
+    _patch_manifests(
+        root,
+        accelerator={
+            "kind": "gpu",
+            "gpus": gpus,
+            "device_count": 8,
+            "visible_devices": visible,
+        },
+        host={"vcpus": vcpus, "cpu_affinity": pinned, "ram_gib": 2000.0},
+    )
+
+
+def test_one_gpu_of_a_multi_gpu_box_is_priced_at_its_share(tmp_path):
+    """#162: one row per H200 of a p5en.48xlarge is 1/8 of its price, as a p5.4xlarge is 1 H100."""
+    _p5en(tmp_path / "g3", "3")
+    rows = ct.build_rows(tmp_path, TARGETS, {}, {})
+    t1 = next(r for r in rows if r["target_id"] == "T1")
+    assert t1["platform"] == "p5en.48xlarge gpu x4 (shared GPU) share=0.125"
+    assert t1["price_share"] == 0.125
+    assert t1["price_od_usd_per_h"] == pytest.approx(10.0)
+    assert t1["price_spot_usd_per_h"] == pytest.approx(5.0)
+    assert t1["dl_usd_per_structure_od"] == pytest.approx(
+        t1["dl_s_per_structure"] * 10.0 / 3600
+    )
+    assert "priced at 1/8 of the instance (1 of 8 GPUs, 24 of 192 vCPUs)" in t1["note"]
+    mean = _means(rows)["p5en.48xlarge gpu x4 (shared GPU) share=0.125"]
+    assert mean["price_share"] == 0.125
+
+
+@pytest.mark.parametrize("visible", [None, "0,1,2,3,4,5,6,7"])
+def test_all_gpus_visible_is_the_whole_instance(tmp_path, visible):
+    _p5en(tmp_path, visible)
+    rows = ct.build_rows(tmp_path, TARGETS, {}, {})
+    t1 = next(r for r in rows if r["target_id"] == "T1")
+    assert t1["platform"] == "p5en.48xlarge gpu x4 (shared GPU)"
+    assert t1["price_share"] == 1.0 and t1["price_od_usd_per_h"] == pytest.approx(80.0)
+    assert "priced at" not in (t1["note"] or "")
+
+
+def test_share_rows_and_whole_instance_rows_are_separate_platforms(tmp_path):
+    _p5en(tmp_path / "lane", "2")
+    _p5en(tmp_path / "whole", None)
+    assert sorted(_means(ct.build_rows(tmp_path, TARGETS, {}, {}))) == [
+        "p5en.48xlarge gpu x4 (shared GPU)",
+        "p5en.48xlarge gpu x4 (shared GPU) share=0.125",
+    ]

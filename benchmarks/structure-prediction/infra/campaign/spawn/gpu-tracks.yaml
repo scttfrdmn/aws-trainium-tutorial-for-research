@@ -1,0 +1,43 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# lagotto spawn-config for infra/campaign/blocks/gpu-tracks.yaml (#162): the GPU-tuned rows one
+# per GPU on a multi-GPU instance launched into our slot of a Capacity Block (H200: p5en.48xlarge,
+# a ~1 h slot of a shared 24 h block). Only the owner purchases the block. We launch our own
+# instance at our slot's start, and it terminates when the completion file appears (or at its
+# TTL), which frees the block for the next slot.
+#
+# Render (from benchmarks/structure-prediction, scratch under ~/.xtmp). HARNESS_SHA must be a pushed
+# commit with gpu-tracks.yaml. REGION in the user data is the bucket's (us-west-2, for the aws s3
+# calls) wherever the box lands. DEADLINE is the slot end minus 5 min, counted from boot.
+#   ROLE=p5en-h200 R=us-east-2 D=~/.xtmp/sp-$ROLE && mkdir -p $D
+#   python -m harness.campaign render --set BLOCK=gpu-tracks HARNESS_SHA=$(git rev-parse HEAD) \
+#     FORK_REF=- PLATFORM=gpu ROLE=$ROLE REGION=us-west-2 DEADLINE=+55m \
+#     S3_PREFIX=s3://sp-structure-prediction-uw2-a4269e/sp NEFF_PREFIX= \
+#     MSA_PREFIX=s3://sp-structure-prediction-uw2-a4269e/sp/msas SHUTDOWN=0 > $D/userdata.sh
+#   sed 's|<BUCKET>|sp-structure-prediction-uw2-a4269e|; s|<PREFIX>|sp|g' \
+#     infra/campaign/spawn/iam-s3-prefix.json > $D/iam.json
+#   AMI=$(aws ssm get-parameter --region $R --query Parameter.Value --output text \
+#     --name /aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id)
+#   python -m harness.campaign render --template infra/campaign/spawn/gpu-tracks.yaml \
+#     --set ROLE=$ROLE REGION=$R GPU_DLAMI_AMI_ID=$AMI RENDERED_USERDATA=$D/userdata.sh \
+#     RENDERED_IAM_POLICY=$D/iam.json S3_PREFIX=s3://sp-structure-prediction-uw2-a4269e/sp > $D/spawn.yaml
+#   lagotto launch --reservation-id <CAPACITY_BLOCK_ID> --at <OUR_SLOT_START> --region $R \
+#     --spawn-config $D/spawn.yaml
+# --reservation-id sets the instance type and AZ from the block. Check the plan first:
+#   SP_ROLE=$ROLE python -m harness.campaign run infra/campaign/blocks/gpu-tracks.yaml --dry-run \
+#     --start <OUR_SLOT_START + 6 min> --deadline <OUR_SLOT_START + 55 min>
+name: sp-<ROLE>-tracks
+region: <REGION>
+ami: <GPU_DLAMI_AMI_ID>              # SSM .../base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id
+ttl: 1h                              # the slot; the run itself is ~30-35 min with setup
+on_complete: terminate               # spored terminates when the completion file appears
+completion_file: /var/tmp/sp-campaign.done
+volume_size: 200                     # root EBS: venv, Boltz weights, inductor caches, results
+user_data_file: <RENDERED_USERDATA>
+iam_policy_file: <RENDERED_IAM_POLICY>   # infra/campaign/spawn/iam-s3-prefix.json, filled
+pre_stop: "aws s3 sync /home/ubuntu/sp-campaign/logs <S3_PREFIX>/logs/pre-stop/ --only-show-errors"
+tags:
+  Project: structure-prediction
+  Phase: B
+  Role: <ROLE>-tracks

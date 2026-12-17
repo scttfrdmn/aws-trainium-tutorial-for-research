@@ -25,7 +25,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-MANIFEST_SCHEMA = "sp-manifest/1.1"  # 1.1 adds distributions, os, boltz_cache_sha256
+MANIFEST_SCHEMA = "sp-manifest/1.2"  # 1.1 adds distributions, os, boltz_cache_sha256
+# 1.2 adds accelerator.visible_devices (gpu) and host.cpu_affinity: one row per GPU (#162)
 IMDS = "http://169.254.169.254/latest"
 ENV_PREFIXES = (
     "BOLTZ_NEURON_",
@@ -117,12 +118,14 @@ def instance_identity(
 
 
 def host_resources(meminfo: str | None = None) -> dict[str, Any]:
-    """Host vCPU count and RAM (GiB) from the OS."""
+    """Host vCPU count, the vCPUs this process may use (a taskset), and RAM (GiB)."""
     if meminfo is None:
         meminfo = Path("/proc/meminfo").read_text()
     m = re.search(r"^MemTotal:\s+(\d+)\s+kB", meminfo, re.M)
+    affinity = getattr(os, "sched_getaffinity", None)
     return {
         "vcpus": os.cpu_count(),
+        "cpu_affinity": len(affinity(0)) if affinity else None,
         "ram_gib": round(int(m.group(1)) / 1024**2, 1) if m else None,
     }
 
@@ -153,8 +156,15 @@ def neuron_inventory(run: Runner) -> dict[str, Any]:
     }
 
 
-def gpu_inventory(run: Runner) -> dict[str, Any]:
-    """`nvidia-smi` GPU list, driver and CUDA versions, plus cuEquivariance/TensorRT."""
+def gpu_inventory(
+    run: Runner, environ: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """`nvidia-smi` GPU list, driver and CUDA versions, plus cuEquivariance/TensorRT.
+
+    nvidia-smi lists every GPU whatever CUDA_VISIBLE_DEVICES says; `visible_devices` records the
+    GPUs this run may use (None: all of them).
+    """
+    environ = os.environ if environ is None else environ
     q = run(
         [
             "nvidia-smi",
@@ -188,6 +198,7 @@ def gpu_inventory(run: Runner) -> dict[str, Any]:
         "kind": "gpu",
         "gpus": gpus,
         "device_count": len(gpus),
+        "visible_devices": environ.get("CUDA_VISIBLE_DEVICES") or None,
         "driver_version": gpus[0]["driver"] if gpus else None,
         "cuda_version": cuda.group(1) if cuda else None,
         "packages": pkgs,
@@ -410,7 +421,7 @@ def capture_manifest(
     if accelerator == "neuron":
         inventory = _try(errors, "accelerator", lambda: neuron_inventory(run))
     elif accelerator == "gpu":
-        inventory = _try(errors, "accelerator", lambda: gpu_inventory(run))
+        inventory = _try(errors, "accelerator", lambda: gpu_inventory(run, environ))
     elif accelerator == "cpu":
         inventory = {"kind": "cpu", "packages": _pip_versions(run, ("torch",))}
     else:

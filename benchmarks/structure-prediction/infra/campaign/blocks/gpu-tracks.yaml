@@ -1,0 +1,172 @@
+# Copyright 2026 Scott Friedman
+# SPDX-License-Identifier: Apache-2.0
+#
+# The GPU-tuned protocol of gpu-tuned.yaml on a multi-GPU instance, one row per GPU at the same
+# time (#162: H200 on p5en.48xlarge, a ~1 h slot of a shared Capacity Block). Each track is one
+# GPU (CUDA_VISIBLE_DEVICES) and 1/8 of the vCPUs (taskset), so each row runs on what a
+# single-GPU p5.4xlarge-style slice would have, and the cost table prices it at that share
+# (manifest accelerator.visible_devices: 1 of 8 GPUs -> price_share 0.125).
+#
+# Same rows, args and pins as gpu-tuned.yaml (x4 under MPS, ds=1, the 20 CASP14 targets). Budgets
+# are the H100 walls (p5-h100-tuned, 2026-12-15) x1.25, for a ~1 h slot:
+#   track s    rows_gpu_stock         stock Boltz-2 on the same box (the like-for-like baseline)
+#   track k    rows_gpu_skip          the exact null-guidance skip (#139)
+#   track c    compile_warm, rows_gpu_skip_compile    plus stock Boltz-2's compile_structure
+#   track a23  compile_warm_a23, acc_gpu_skip_compile_s23    seeds 2-3, accuracy only
+#   track a45  compile_warm_a45, acc_gpu_skip_compile_s45    seeds 4-5, accuracy only
+# The two accuracy tracks warm their own inductor caches: no track waits for another, and the
+# longest track (compile, about 16 min on H100) sets the wall time. One MPS daemon serves every
+# GPU; each client's CUDA_VISIBLE_DEVICES picks its GPU.
+#
+# GPUs and CPU sets assume the p5en.48xlarge layout (2 sockets; GPUs 0-3 on socket 0, 4-7 on
+# socket 1; vCPUs 0-47 / 48-95 are the sockets' cores, 96-143 / 144-191 their hyperthreads), the
+# timed rows split across sockets. The bootstrap logs `nvidia-smi topo -m` and `lscpu -e` to check
+# it; SP_GPU_<TRACK> / SP_CPUS_<TRACK> override any of them.
+#
+# Check the schedule (from benchmarks/structure-prediction):
+#   SP_ROLE=p5en-h200 python -m harness.campaign run infra/campaign/blocks/gpu-tracks.yaml \
+#     --dry-run -v --start 2026-12-20T00:00:00Z --deadline 2026-12-20T00:55:00Z
+# Launch: see the comment block in infra/campaign/spawn/gpu-tracks.yaml.
+campaign: ${SP_ROLE:-gpu}-tuned
+platform: gpu
+role: ${SP_ROLE:-gpu}
+mode: exclusive
+deadline: ${SP_DEADLINE}             # run.sh passes --deadline (user data DEADLINE=+55m for a 1 h slot)
+margin_min: 8
+kill_margin_min: 4
+work: ${SP_WORK:-/home/ubuntu/sp-campaign}
+s3_prefix: ${SP_S3_PREFIX}
+msa_prefix: ${SP_MSA_PREFIX}
+region: ${SP_REGION}
+completion_file: ${SP_COMPLETION_FILE:-/var/tmp/sp-campaign.done}
+
+tracks:
+  s:   {env: {CUDA_VISIBLE_DEVICES: "${SP_GPU_S:-0}"},   cpus: "${SP_CPUS_S:-0-11,96-107}"}
+  k:   {env: {CUDA_VISIBLE_DEVICES: "${SP_GPU_K:-4}"},   cpus: "${SP_CPUS_K:-48-59,144-155}"}
+  c:   {env: {CUDA_VISIBLE_DEVICES: "${SP_GPU_C:-1}", TORCHINDUCTOR_CACHE_DIR: "{work}/inductor_gpu_c"},
+        cpus: "${SP_CPUS_C:-12-23,108-119}"}
+  a23: {env: {CUDA_VISIBLE_DEVICES: "${SP_GPU_A23:-5}", TORCHINDUCTOR_CACHE_DIR: "{work}/inductor_gpu_a23"},
+        cpus: "${SP_CPUS_A23:-60-71,156-167}"}
+  a45: {env: {CUDA_VISIBLE_DEVICES: "${SP_GPU_A45:-2}", TORCHINDUCTOR_CACHE_DIR: "{work}/inductor_gpu_a45"},
+        cpus: "${SP_CPUS_A45:-24-35,120-131}"}
+
+defaults:
+  backend: gpu
+  workers: 4
+  seeds: [0, 1]
+  ds: [1]
+  retries: 1
+  timeout_s: 1800
+
+x-casp14: &casp14
+  [T1031, T1033, T1064, T1029, T1040, T1049, T1043, T1039, T1027, T1038, T1090, T1074, T1047s1,
+   T1041, T1042, T1070, T1037, T1096, T1094, T1061]
+
+stages:
+  # gpu-tuned.yaml's bootstrap (inputs, MSAs, weights; the published rows' pins; gcc for Triton;
+  # MPS), plus the topology the track GPUs and CPU sets assume.
+  - name: bootstrap
+    kind: bootstrap
+    budget_s: 300
+    timeout_s: 900
+    run:
+      - >-
+        {py} -m pip install -q torch==2.15.0 triton==3.9.0 pytorch-lightning==2.5.0
+        cuequivariance==0.14.0 cuequivariance-torch==0.14.0 cuequivariance-ops-cu12==0.14.0
+        cuequivariance-ops-torch-cu12==0.14.0
+        && {py} -c 'import torch, triton, pytorch_lightning as pl, cuequivariance_torch as cq;
+        print("torch", torch.__version__, "cuda", torch.version.cuda, "triton", triton.__version__,
+        "lightning", pl.__version__, "cueq", cq.__version__, torch.cuda.get_device_name(0),
+        "x", torch.cuda.device_count())'
+      - >-
+        {py} -c 'import os, sys, sysconfig;
+        sys.exit(not os.path.exists(os.path.join(sysconfig.get_paths()["include"], "Python.h")))'
+        || { sudo -n apt-get -o DPkg::Lock::Timeout=600 -qq update
+        && sudo -n apt-get -o DPkg::Lock::Timeout=600 -qq install -y python3-dev build-essential; }
+        || echo "WARNING: no Python.h or gcc; the compile stages will fail"
+      - >-
+        { pgrep -u "$(id -u)" -x nvidia-cuda-mps-control >/dev/null
+        || { mkdir -p {work}/mps-log && CUDA_MPS_LOG_DIRECTORY={work}/mps-log nvidia-cuda-mps-control -d; }; }
+        && sleep 2 && test -e /tmp/nvidia-mps/control && echo "MPS on"
+        && nvidia-smi --query-gpu=index,name,driver_version,memory.total,pci.bus_id --format=csv,noheader
+      - "nvidia-smi topo -m; lscpu -e=CPU,NODE,SOCKET,CORE | awk 'NR==1 || $1 % 12 == 0'"
+
+  - name: inductor_smoke
+    kind: shell
+    budget_s: 120
+    timeout_s: 600
+    retries: 0
+    run:
+      - >-
+        {py} -c 'import torch; g = lambda x: torch.nn.functional.gelu(x) * 2.0;
+        f = torch.compile(g, dynamic=False); x = torch.randn(4096, device="cuda");
+        print("inductor ok, max |compiled - eager|", (f(x) - g(x)).abs().max().item())'
+
+  # ---- one run of tracks: every track starts now; the run ends with the longest --------------
+  - name: rows_gpu_stock
+    track: s
+    kind: warmbatch
+    groups: [*casp14]
+    args: ["--gpu-share"]
+    budget_s: 600
+
+  - name: rows_gpu_skip
+    track: k
+    kind: warmbatch
+    groups: [*casp14]
+    args: ["--gpu-share", "--skip-null-guidance"]
+    budget_s: 600
+
+  # untimed: fills the track's inductor cache so the timed row loads cached graphs (gpu-tuned.yaml)
+  - name: compile_warm
+    track: c
+    kind: warmbatch
+    groups: [*casp14]
+    seeds: [0]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure", "--accuracy-only"]
+    budget_s: 720
+    timeout_s: 1800
+    retries: 0
+
+  - name: rows_gpu_skip_compile
+    track: c
+    kind: warmbatch
+    groups: [*casp14]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure"]
+    budget_s: 540
+
+  - name: compile_warm_a23
+    track: a23
+    kind: warmbatch
+    groups: [*casp14]
+    seeds: [0]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure", "--accuracy-only"]
+    budget_s: 720
+    timeout_s: 1800
+    retries: 0
+
+  - name: acc_gpu_skip_compile_s23
+    track: a23
+    kind: warmbatch
+    groups: [*casp14]
+    seeds: [2, 3]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure"]
+    budget_s: 540
+
+  - name: compile_warm_a45
+    track: a45
+    kind: warmbatch
+    groups: [*casp14]
+    seeds: [0]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure", "--accuracy-only"]
+    budget_s: 720
+    timeout_s: 1800
+    retries: 0
+
+  - name: acc_gpu_skip_compile_s45
+    track: a45
+    kind: warmbatch
+    groups: [*casp14]
+    seeds: [4, 5]
+    args: ["--gpu-share", "--skip-null-guidance", "--gpu-compile", "structure"]
+    budget_s: 540

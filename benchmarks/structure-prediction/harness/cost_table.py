@@ -317,7 +317,33 @@ def _price_info(
                 + (f" (spot: {sp['window_days']}-day median)" if median else "")
             )
     info["source"] = " + ".join(src) or None
+    info["share"], info["share_note"] = instance_share(m)
+    if info["share"] != 1.0:
+        for k, _ in keys:  # $/h, so not _mul (that one is s x $/h -> $)
+            if info[k] is not None:
+                info[k] = info[k] * info["share"]
     return info
+
+
+def instance_share(manifest: dict[str, Any]) -> tuple[float, str | None]:
+    """The share of the instance a run is priced at, and a note when it is not all of it.
+
+    A GPU run that could see only some of the instance's GPUs (CUDA_VISIBLE_DEVICES, recorded
+    as accelerator.visible_devices) is priced at those GPUs' share: one row per GPU of a
+    p5en.48xlarge is 1/8 of its price, as a p5.4xlarge (one H100) is priced on its own (#162).
+    """
+    acc = manifest.get("accelerator") or {}
+    if acc.get("kind") != "gpu" or not acc.get("visible_devices"):
+        return 1.0, None
+    total = acc.get("device_count") or 0
+    used = len([x for x in str(acc["visible_devices"]).split(",") if x.strip()])
+    if not 0 < used < total:
+        return 1.0, None
+    vcpus = (manifest.get("host") or {}).get("vcpus")
+    pinned = (manifest.get("host") or {}).get("cpu_affinity")
+    note = f"priced at {used}/{total} of the instance ({used} of {total} GPUs"
+    note += f", {pinned} of {vcpus} vCPUs)" if pinned and vcpus else ")"
+    return used / total, note
 
 
 def _prices(
@@ -418,7 +444,8 @@ def build_rows(
             or doc.get("accuracy_only")
         ):
             continue
-        inst, _, _ = _prices(res, doc)
+        pi = _price_info(res, doc)
+        inst = pi["inst"]
         key = (
             inst,
             doc["backend"],
@@ -431,6 +458,7 @@ def build_rows(
             _cpu_layout(res),
             _port_rev(res, doc),
             tuning_of(_run_env(res, doc), doc["backend"]),
+            pi["share"],
         )
         groups[key][doc["target_id"]].append((res, doc))
     directories = [(p, _load(p)) for p in sorted(results_root.rglob("directory.json"))]
@@ -441,7 +469,7 @@ def build_rows(
 
     rows: list[dict[str, Any]] = []
     for key, per_target in sorted(groups.items(), key=str):
-        inst, backend, lnc, workers, ds, variant, agb, mps, _, port_rev, tuning = key
+        inst, backend, lnc, workers, ds, variant, agb, mps, _, port_rev, tuning, _ = key
         platform = labels[key]
         if len(revs[platform]) > 1:  # one platform on several port commits: name each
             platform += f" port={port_rev or 'unrecorded'}"
@@ -532,7 +560,8 @@ def build_rows(
                 dl_usd_per_structure_cb=_mul(dl, cb),
                 dl_usd_per_sample_cb=_div(_mul(dl, cb), ds),
                 price_source=pinfo["source"],
-                note=label.rstrip("; "),
+                price_share=pinfo["share"],
+                note=(label + (pinfo["share_note"] or "")).rstrip("; "),
             )
             plat_rows.append(row)
         rows += plat_rows
@@ -572,6 +601,7 @@ def _platform_label(
     cpus: str | None,
     port_rev: str | None,
     tuning: str,
+    share: float = 1.0,
 ) -> str:
     """The platform label of a row group (without the port commit; see build_rows)."""
     platform = f"{inst} {backend}" + (
@@ -586,6 +616,10 @@ def _platform_label(
         platform += f" chunks<={mps}"
     if cpus is not None:
         platform += f" cpus={cpus}"
+    if (
+        share != 1.0
+    ):  # one row per GPU (#162): a different platform from the whole instance
+        platform += f" share={share:g}"
     return platform + tuning_label(tuning)
 
 
@@ -720,6 +754,7 @@ def _mean_row(
                 "msa_host",
                 "port_rev",
                 "tuning",
+                "price_share",
             )
         }
     )

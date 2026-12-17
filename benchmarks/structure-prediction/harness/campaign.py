@@ -28,6 +28,11 @@ Two modes:
   `chip.want_x.<lane>` and `chip.want_x`, then hold `chip.lock` exclusively for the stage. Nothing
   new starts while another lane's `chip.want_x.*` exists. Lock events go to CHIP_LOCK.md as
   `<ISO8601Z> <lane> <scope>: <message>`.
+
+Tracks (exclusive mode only; #162, one row per GPU on a multi-GPU box): top-level `tracks` names
+an env (e.g. CUDA_VISIBLE_DEVICES) and a CPU set per track, and a stage's `track` puts it on one.
+A run of consecutive track stages runs one thread per track at once, each track's stages in
+order; a stage without a track waits for all of them, and the next run starts after it.
 """
 
 from __future__ import annotations
@@ -230,6 +235,19 @@ class Stage:
     ds5_chunked: bool | None = None
     sampling_steps: int | None = None
     outputs: list[str] = field(default_factory=list)
+    track: str | None = None  # tracks: runs alongside the other tracks' stages
+    own_env: set[str] = field(
+        default_factory=set
+    )  # env keys the stage sets (not defaults)
+
+
+@dataclass
+class Track:
+    """A parallel track (exclusive mode): its stages' extra env and CPU set."""
+
+    name: str
+    env: dict[str, str] = field(default_factory=dict)
+    cpus: str | None = None
 
 
 @dataclass
@@ -262,6 +280,7 @@ class Campaign:
     kill_after_s: int = 30
     sync_timeout_s: int = 900
     coordinated: Coordinated = field(default_factory=Coordinated)
+    tracks: dict[str, Track] = field(default_factory=dict)
     placeholders: list[str] = field(default_factory=list)  # <NAME> tokens left to fill
 
     @property
@@ -294,13 +313,13 @@ STAGE_KEYS = {
     "ds", "workers", "cores", "lnc", "backend", "mode_lock", "args", "run", "check",
     "on_fail", "always", "archive_neff", "neff_check", "big_neff_bytes", "when", "archives",
     "repo", "step_budget_s", "ds5_chunked", "sampling_steps", "outputs", "note",
-    "on_device",
+    "on_device", "track",
 }  # fmt: skip
 TOP_KEYS = {
     "campaign", "platform", "mode", "role", "deadline", "margin_min", "kill_margin_min",
     "work", "s3_prefix", "neff_prefix", "neff_tag", "msa_prefix", "region", "completion_file",
     "targets_json", "inputs", "repos", "defaults", "stages", "coordinated",
-    "max_shapes_per_worker", "timeout_bin", "note", "weights_prefix",
+    "max_shapes_per_worker", "timeout_bin", "note", "weights_prefix", "tracks",
 }  # fmt: skip
 COORD_KEYS = {
     "lock_dir", "lane", "windows", "cpu_sets", "host_cpus", "shared_step_max_s",
@@ -367,6 +386,11 @@ def _parse_stage(raw: Any, defaults: dict[str, Any], errs: list[str], i: int) ->
         errs.append(f"{where}: env must be a mapping")
         env = {}
     st.env = {str(k): str(v) for k, v in env.items()}
+    st.own_env = (
+        {str(k) for k in (raw.get("env") or {})}
+        if isinstance(raw.get("env"), dict)
+        else set()
+    )
     st.targets = [str(t) for t in _list(merged.get("targets"))]
     groups = _list(merged.get("groups"))
     st.groups = [[str(t) for t in _list(g)] for g in groups]
@@ -417,6 +441,8 @@ def _parse_stage(raw: Any, defaults: dict[str, Any], errs: list[str], i: int) ->
     if merged.get("sampling_steps") is not None:
         st.sampling_steps = int(merged["sampling_steps"])
     st.outputs = [str(o) for o in _list(merged.get("outputs"))]
+    if merged.get("track") is not None:
+        st.track = str(merged["track"])
     return st
 
 
@@ -487,12 +513,50 @@ def load(
             r["path"] = fill(r["path"], {"work": str(c.work)})
     c.repos.setdefault("boltz-neuron", {"path": str(c.work / "boltz-neuron")})
     c.coordinated = _parse_coordinated(raw.get("coordinated") or {}, errs, ov)
+    c.tracks = _parse_tracks(raw.get("tracks") or {}, errs, environ)
     body = "\n".join(ln.split("#", 1)[0] for ln in text.splitlines())  # not in comments
     c.placeholders = sorted(set(PLACEHOLDER_TOKEN.findall(body)))
     validate(c, errs)
     if errs:
         raise ConfigError("\n".join(errs))
     return c
+
+
+def _parse_tracks(
+    raw: Any, errs: list[str], environ: dict[str, str] | None
+) -> dict[str, Track]:
+    """`tracks: {NAME: {env: {...}, cpus: "0-23"}}`; values take ${VAR} like the globals."""
+    if not isinstance(raw, dict):
+        errs.append("tracks must be a mapping of track name to {env, cpus}")
+        return {}
+    out: dict[str, Track] = {}
+    for name, spec in raw.items():
+        where = f"track {name}"
+        spec = spec or {}
+        if not NAME_RE.match(str(name)):
+            errs.append(f"{where}: name must match {NAME_RE.pattern}")
+        if not isinstance(spec, dict):
+            errs.append(f"{where}: expected a mapping with env and cpus")
+            continue
+        for k in sorted(set(spec) - {"env", "cpus"}):
+            errs.append(f"{where}: unknown key {k!r}")
+        env = spec.get("env") or {}
+        if not isinstance(env, dict):
+            errs.append(f"{where}: env must be a mapping")
+            env = {}
+        cpus = expand_env(spec.get("cpus"), environ)
+        if cpus is not None and not re.fullmatch(
+            r"\d+(-\d+)?(,\d+(-\d+)?)*", str(cpus)
+        ):
+            errs.append(
+                f"{where}: cpus must be a taskset list like 0-11,96-107, got {cpus!r}"
+            )
+        out[str(name)] = Track(
+            name=str(name),
+            env={str(k): str(expand_env(v, environ)) for k, v in env.items()},
+            cpus=str(cpus) if cpus not in (None, "") else None,
+        )
+    return out
 
 
 def _parse_coordinated(
@@ -622,6 +686,36 @@ def validate(c: Campaign, errs: list[str]) -> None:
             errs.append(f"{w}: a compile stage with archive_neff needs lnc")
         if c.mode == "coordinated":
             _validate_coordinated(c, st, w, errs)
+        if st.track is not None:
+            if c.mode != "exclusive":
+                errs.append(f"{w}: tracks run only in exclusive mode (a box we own)")
+            if st.track not in c.tracks:
+                errs.append(f"{w}: track {st.track!r} is not in tracks")
+    _validate_track_deps(c, errs)
+
+
+def track_runs(stages: Sequence[Stage]) -> list[list[Stage]]:
+    """Split stages into runs: a lone stage without a track, or consecutive track stages."""
+    runs: list[list[Stage]] = []
+    for st in stages:
+        if st.track is not None and runs and runs[-1][0].track is not None:
+            runs[-1].append(st)
+        else:
+            runs.append([st])
+    return runs
+
+
+def _validate_track_deps(c: Campaign, errs: list[str]) -> None:
+    """A `when` on another track of the same run has no defined order: refuse it."""
+    for run in track_runs(c.stages):
+        where = {st.name: st.track for st in run}
+        for st in run:
+            ref = st.when.get("stage") if isinstance(st.when, dict) else None
+            if st.track is not None and ref in where and where[ref] != st.track:
+                errs.append(
+                    f"stage {st.name}: when.stage {ref} runs at the same time on track "
+                    f"{where[ref]}; put it on track {st.track} or before this run"
+                )
 
 
 def _validate_coordinated(c: Campaign, st: Stage, w: str, errs: list[str]) -> None:
@@ -736,7 +830,12 @@ def stage_env(c: Campaign, st: Stage) -> dict[str, str]:
     ):  # a second checkout (upstream, a tuned branch) wins imports
         env["PYTHONPATH"] = f"{c.repo_path(st.repo)}{os.pathsep}{c.harness}"
     ctx = context(c, st)
-    env.update({k: fill(v, ctx) for k, v in st.env.items()})
+    # defaults' env, then the track's, then the stage's own: the nearest setting wins
+    layered = {k: v for k, v in st.env.items() if k not in st.own_env}
+    if st.track is not None and st.track in c.tracks:
+        layered.update(c.tracks[st.track].env)
+    layered.update({k: st.env[k] for k in st.own_env if k in st.env})
+    env.update({k: fill(v, ctx) for k, v in layered.items()})
     return env
 
 
@@ -1369,7 +1468,12 @@ class Runner:
         self.records: dict[str, dict[str, Any]] = {}
         self.abort = threading.Event()
         self._mu = threading.Lock()
-        self._current: tuple[Stage, float] | None = None  # the stage running now
+        self._running: dict[
+            str, tuple[Stage, float]
+        ] = {}  # stages running now (tracks: >1)
+        self._rec_mu = (
+            threading.Lock()
+        )  # records and stages.json (tracks write from threads)
         self._cores_released = False
 
     # ---- logging -------------------------------------------------------------------------
@@ -1441,10 +1545,13 @@ class Runner:
             )
             if self.resume:
                 self._load_done()
-            for st in c.stages:
+            for run in track_runs(c.stages):
                 if self.abort.is_set():
                     break
-                self._stage(st)
+                if run[0].track is None:
+                    self._stage(run[0])
+                else:
+                    self._tracks(run)
             bad = [n for n, r in self.records.items() if r["status"] not in OK_STATUSES]
             rc = 1 if bad or self.abort.is_set() else 0
             if bad:
@@ -1452,8 +1559,7 @@ class Runner:
         except Interrupted as exc:
             self.say(f"interrupted by signal {exc.args[0] if exc.args else '?'}")
             rc = 128 + int(exc.args[0]) if exc.args else 1
-            if self._current is not None:
-                st, t0 = self._current
+            for st, t0 in list(self._running.values()):
                 self._record(st, "interrupted", rc, t0, self.now(), [])
         finally:
             self._release()
@@ -1463,6 +1569,32 @@ class Runner:
             self.chip("host", f"campaign {c.name} end rc={rc}")
             self._complete(rc)
         return rc
+
+    def _tracks(self, run: list[Stage]) -> None:
+        """One thread per track, each running its stages in order; wait for all of them."""
+        order: dict[str, list[Stage]] = {}
+        for st in run:
+            order.setdefault(str(st.track), []).append(st)
+        self.say(
+            "tracks start: "
+            + "; ".join(
+                f"{t}: {' '.join(s.name for s in sts)}" for t, sts in order.items()
+            )
+        )
+
+        def track(stages: list[Stage]) -> None:
+            for st in stages:
+                if self.abort.is_set():
+                    return
+                self._stage(st)
+
+        with cf.ThreadPoolExecutor(max_workers=len(order)) as pool:
+            futs = [pool.submit(track, sts) for sts in order.values()]
+            while futs:  # a short wait, so a signal reaches the main thread
+                done, pending = cf.wait(futs, timeout=1.0)
+                for f in done:
+                    f.result()
+                futs = list(pending)
 
     def _load_done(self) -> None:
         doc = hstages._load(self.c.stages_json)
@@ -1609,7 +1741,7 @@ class Runner:
         cores = self._cores(st, win)
         scope = self._scope(st, cores)
         t0 = self.now()
-        self._current = (st, t0)
+        self._running[st.name] = (st, t0)
         self.say(
             f"{st.name} ({st.kind}, {st.mode_lock}) start: {len(steps)} steps on "
             f"{scope}, budget {hms(st.budget_s)}, timeout {st.timeout_s}s x{st.retries + 1}"
@@ -1630,6 +1762,8 @@ class Runner:
         failed = [r for r in results if r["rc"] != 0]
         if not failed:
             status = "ok"
+        elif self.abort.is_set():
+            status = "interrupted"  # a track thread: the signal killed its steps
         elif all(r["rc"] is None for r in failed):
             status = "incomplete"  # steps skipped for time or yielded to another lane
         else:
@@ -1681,8 +1815,11 @@ class Runner:
                 scope,
                 f"EXCLUSIVE {st.name} end: {status}, {n_ok}/{len(results)} steps ok",
             )
-        self._current = None
-        self._sync_stage(st)
+        self._running.pop(st.name, None)
+        if (
+            not self.abort.is_set()
+        ):  # as without tracks: an interrupted stage is not synced
+            self._sync_stage(st)
         if status != "ok" and st.on_fail == "stop":
             self.stopped = st.name
 
@@ -1811,6 +1948,8 @@ class Runner:
                 cpus = co.cpu_sets.get(core)
             elif st.mode_lock == "none" or step.host:
                 cpus, host_nice = co.host_cpus, True
+        elif st.track is not None and st.track in c.tracks:
+            cpus = c.tracks[st.track].cpus
         log = c.logs / st.name / f"{step.tag}.attempt{n}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         argv = wrap(
@@ -1957,10 +2096,11 @@ class Runner:
             "attempts": sum(len(r.get("attempts", [])) for r in results),
             **extra,
         }
-        self.records[st.name] = rec
-        doc = hstages._load(self.c.stages_json)
-        doc["stages"][st.name] = rec
-        hstages._save(self.c.stages_json, doc)
+        with self._rec_mu:
+            self.records[st.name] = rec
+            doc = hstages._load(self.c.stages_json)
+            doc["stages"][st.name] = rec
+            hstages._save(self.c.stages_json, doc)
         self.say(
             f"{st.name}: {status} rc={rc} wall {hms(t1 - t0)}"
             + (f" ({extra['reason']})" if extra.get("reason") else "")
@@ -2037,9 +2177,10 @@ def plan(c: Campaign, start: float) -> list[dict[str, Any]]:
     r = Runner(
         c, executor=lambda a, e: (0, "", 0.0), now=lambda: start, out=lambda _: None
     )
-    t = start
     rows: list[dict[str, Any]] = []
-    for st in c.stages:
+
+    def one(st: Stage, t: float) -> float:
+        """Plan one stage from t; returns when the next stage on its track starts."""
         steps = build_steps(c, st)
         win = r.window_for(st, t) if c.mode == "coordinated" else None
         begin = max(t, win.start) if win else t
@@ -2063,11 +2204,35 @@ def plan(c: Campaign, start: float) -> list[dict[str, Any]]:
             "first": shlex.join(steps[0].for_core(0 if steps[0].core_flag else None))
             if steps
             else "",
+            "track": st.track,
         }
         rows.append(row)
-        if fits and not _when_fallback(st):
-            t = begin + st.budget_s
+        return begin + st.budget_s if fits and not _when_fallback(st) else t
+
+    t = start
+    for run in track_runs(c.stages):
+        if run[0].track is None:
+            t = one(run[0], t)
+            continue
+        ends: dict[str, float] = {}
+        for (
+            st
+        ) in run:  # every track starts with the run; the run ends with the last one
+            ends[str(st.track)] = one(st, ends.get(str(st.track), t))
+        t = max(ends.values())
     return rows
+
+
+def critical_budget(c: Campaign) -> int:
+    """Total budget of the unconditional stages, a track run counting its longest track."""
+    total = 0
+    for run in track_runs(c.stages):
+        per: dict[str | None, int] = {}
+        for st in run:
+            if st.when is None:
+                per[st.track] = per.get(st.track, 0) + st.budget_s
+        total += max(per.values(), default=0)
+    return total
 
 
 def print_plan(c: Campaign, start: float, verbose: bool = False) -> int:
@@ -2093,6 +2258,8 @@ def print_plan(c: Campaign, start: float, verbose: bool = False) -> int:
         )
         if r["window"]:
             note = (note + f" window {r['window'][0]}..{r['window'][1]}").strip()
+        if r["track"]:
+            note = (f"track {r['track']} " + note).strip()
         bad += 0 if r["fits"] else 1
         print(
             f"{i:>2}  {r['stage']:<26} {r['kind']:<13} {r['lock']:<11} {r['steps']:>5} "
@@ -2101,10 +2268,12 @@ def print_plan(c: Campaign, start: float, verbose: bool = False) -> int:
         )
         if verbose and r["first"]:
             print(f"      first step: {r['first']}")
-    total = sum(r["budget_s"] for r in rows if not r["conditional"])
+    total = critical_budget(c)
     left = (c.deadline - c.margin_s - start) if c.deadline else None
     print(
-        f"total budget {hms(total)} (unconditional stages); available {hms(left)} before deadline-margin"
+        f"total budget {hms(total)} (unconditional stages"
+        + ("; a track run counts its longest track" if c.tracks else "")
+        + f"); available {hms(left)} before deadline-margin"
     )
     if bad:
         print(f"{bad} stage(s) would be skipped")
