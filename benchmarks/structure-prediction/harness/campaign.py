@@ -559,7 +559,9 @@ def validate(c: Campaign, errs: list[str]) -> None:
             errs.append(f"{w}: duplicate name (also stage {seen[st.name] + 1})")
         seen[st.name] = i
         backend = st.backend or c.platform
-        if st.kind in ("predict", "profile", "compile") and not (st.targets or st.when):
+        if st.kind in ("predict", "profile", "compile") and not (
+            st.targets or _when_miss(st)
+        ):
             errs.append(f"{w}: targets are required for kind {st.kind}")
         if st.kind in ("predict", "profile", "compile", "warmbatch"):
             if backend not in ("neuron", "gpu", "cpu"):
@@ -600,10 +602,20 @@ def validate(c: Campaign, errs: list[str]) -> None:
             neff_checks.add(st.name)
         if st.when is not None:
             ref = st.when.get("stage") if isinstance(st.when, dict) else None
-            if ref not in neff_checks:
+            keys = (
+                set(st.when) & {"miss_rate_above", "ok"}
+                if isinstance(st.when, dict)
+                else set()
+            )
+            if len(keys) != 1:
+                errs.append(f"{w}: when needs exactly one of miss_rate_above, ok")
+            elif "ok" in keys:
+                if ref not in seen or ref == st.name:
+                    errs.append(f"{w}: when.stage must name an earlier stage")
+                if not isinstance(st.when["ok"], bool):
+                    errs.append(f"{w}: when.ok must be true or false")
+            elif ref not in neff_checks:
                 errs.append(f"{w}: when.stage must name an earlier neff_check stage")
-            if not isinstance(st.when, dict) or "miss_rate_above" not in st.when:
-                errs.append(f"{w}: when needs miss_rate_above")
         if st.repo not in c.repos:
             errs.append(f"{w}: repo {st.repo!r} is not in repos")
         if st.kind == "compile" and st.archive_neff and st.lnc is None:
@@ -1472,7 +1484,16 @@ class Runner:
             self._skipped(st, f"stopped after {self.stopped} failed")
             return
         skip_shapes: set[tuple[str, int]] = set()
-        if st.when is not None:
+        if st.when is not None and "ok" in st.when:
+            rec = self.records.get(st.when["stage"]) or {}
+            done = rec.get("status") in ("ok", "resumed")
+            if done != st.when["ok"]:
+                self._skipped(
+                    st, f"when: {st.when['stage']} {rec.get('status', 'not run')}, needs "
+                    f"{'ok' if st.when['ok'] else 'not ok'}", status="not-needed",
+                )  # fmt: skip
+                return
+        elif st.when is not None:
             ref = self.checks.get(st.when["stage"])
             thr = float(st.when["miss_rate_above"])
             if ref is None or ref.get("miss_rate") is None:
@@ -1997,6 +2018,20 @@ def _complete_file(
 # dry run
 
 
+def _when_miss(st: Stage) -> bool:
+    """A NEFF-check fallback (when: miss_rate_above): its shapes may come from the check."""
+    return isinstance(st.when, dict) and "miss_rate_above" in st.when
+
+
+def _when_fallback(st: Stage) -> bool:
+    """Off the expected path: a NEFF-check fallback, or when: {ok: false}.
+
+    when: {ok: false} runs only if the stage it names is not ok; when: {ok: true} stages are the
+    expected path, so the plan schedules them.
+    """
+    return _when_miss(st) or (isinstance(st.when, dict) and st.when.get("ok") is False)
+
+
 def plan(c: Campaign, start: float) -> list[dict[str, Any]]:
     """Projected schedule if every stage takes exactly its budget (nothing runs)."""
     r = Runner(
@@ -2023,14 +2058,14 @@ def plan(c: Campaign, start: float) -> list[dict[str, Any]]:
             "start": begin,
             "end": begin + st.budget_s,
             "window": (iso(win.start), iso(win.end)) if win else None,
-            "fits": fits or st.when is not None,
+            "fits": fits or _when_fallback(st),
             "conditional": st.when is not None,
             "first": shlex.join(steps[0].for_core(0 if steps[0].core_flag else None))
             if steps
             else "",
         }
         rows.append(row)
-        if fits and st.when is None:
+        if fits and not _when_fallback(st):
             t = begin + st.budget_s
     return rows
 
