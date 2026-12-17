@@ -9,6 +9,7 @@ profiled; the profile comes from an extra run so profiler overhead cannot leak i
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -216,6 +217,15 @@ def neuron(c: RunConfig) -> Invocation:
     )
 
 
+def gpu_device() -> str:
+    """The GPU a run uses: the caller's CUDA_VISIBLE_DEVICES (a campaign track's), else GPU 0.
+
+    One row per GPU on a multi-GPU box (#162) sets it per track; the cost table then prices the
+    row at the visible GPUs' share of the instance (harness.cost_table.instance_share).
+    """
+    return os.environ.get("CUDA_VISIBLE_DEVICES") or "0"
+
+
 def gpu(c: RunConfig) -> Invocation:
     """Stock Boltz-2 on CUDA with cuEquivariance kernels (Boltz's default; never --no_kernels)."""
     if c.nim:
@@ -225,7 +235,7 @@ def gpu(c: RunConfig) -> Invocation:
     timing = c.out_dir / "timing.json"
     prof = c.out_dir / "torch-profile.json"
     args = [*_boltz_args(c), "--accelerator", "gpu", "--devices", "1"]
-    env = {"CUDA_VISIBLE_DEVICES": "0", **tuning_env(c)}
+    env = {"CUDA_VISIBLE_DEVICES": gpu_device(), **tuning_env(c)}
     return Invocation(
         argv=_entry("boltz", timing, args, dump_steps=c.dump_steps),
         env=env,
@@ -311,7 +321,7 @@ def openfold_trt(c: RunConfig) -> Invocation:
     ]
     return Invocation(
         argv=argv,
-        env={"CUDA_VISIBLE_DEVICES": "0"},
+        env={"CUDA_VISIBLE_DEVICES": gpu_device()},
         predictions_dir=c.out_dir / "predictions",
         prediction_glob=f"{c.target_id}*_unrelaxed.cif",
     )

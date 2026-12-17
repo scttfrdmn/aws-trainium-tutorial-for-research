@@ -969,6 +969,220 @@ def test_plan_schedules_the_ok_true_arm_only(tmp_path):
     assert rows["arm_v3"]["conditional"] and rows["arm_nov3"]["conditional"]
 
 
+# ---------------------------------------------------------------------------- tracks (#162)
+
+TRACKS = {
+    "g0": {"env": {"CUDA_VISIBLE_DEVICES": "0"}, "cpus": "0-11,96-107"},
+    "g1": {"env": {"CUDA_VISIBLE_DEVICES": "1"}, "cpus": "12-23,108-119"},
+    "g2": {"env": {"CUDA_VISIBLE_DEVICES": "2"}},
+}
+
+
+def _track_stages():
+    return [
+        shell("head", "headcmd"),
+        shell("a1", "a1cmd", track="g0"),
+        shell("b1", "b1cmd", track="g1"),
+        shell("c1", "c1cmd", track="g2", budget_s=300),
+        shell("c2", "c2cmd", track="g2", budget_s=900),
+        shell("tail", "tailcmd"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "stages, top, message",
+    [
+        ([shell("a", track="gx")], {"tracks": TRACKS}, "track 'gx' is not in tracks"),
+        ([shell("a", track="g0")], {}, "track 'g0' is not in tracks"),
+        (
+            [shell("a")],
+            {"tracks": {"g0": {"cpus": "0-3", "gpu": 0}}},
+            "unknown key 'gpu'",
+        ),
+        (
+            [shell("a")],
+            {"tracks": {"g0": {"cpus": "zero"}}},
+            "cpus must be a taskset list",
+        ),
+        ([shell("a")], {"tracks": {"g0": {"env": ["X=1"]}}}, "env must be a mapping"),
+        (
+            [
+                shell("gate", track="g0"),
+                shell("arm", track="g1", when={"stage": "gate", "ok": True}),
+            ],
+            {"tracks": TRACKS},
+            "when.stage gate runs at the same time on track g0",
+        ),
+    ],
+)
+def test_track_validation(tmp_path, stages, top, message):
+    with pytest.raises(campaign.ConfigError, match=re.escape(message)):
+        load(tmp_path, stages, **top)
+
+
+def test_track_when_on_the_same_track_or_an_earlier_stage_is_allowed(tmp_path):
+    load(tmp_path, [
+        shell("gate"),
+        shell("a", track="g0", when={"stage": "gate", "ok": True}),
+        shell("g", track="g1"),
+        shell("b", track="g1", when={"stage": "g", "ok": True}),
+    ], tracks=TRACKS)  # fmt: skip
+
+
+def test_tracks_are_exclusive_mode_only(tmp_path):
+    now = T0
+    with pytest.raises(campaign.ConfigError, match="tracks run only in exclusive mode"):
+        load(
+            tmp_path,
+            [shell("a", track="g0")],
+            tracks=TRACKS,
+            mode="coordinated",
+            coordinated={"windows": _windows(now), "lock_dir": str(tmp_path)},
+        )
+
+
+def test_track_env_and_cpus_reach_every_step(tmp_path):
+    c = load(tmp_path, _track_stages(), tracks=TRACKS)
+    clock = Clock()
+    fake = Fake(clock)
+    r = runner(c, fake, clock)
+    assert r.run() == 0
+    by_cmd = {campaign_inner(a)[-1]: (a, e) for a, e in fake.calls}
+    for cmd, dev, cpus in (
+        ("a1cmd", "0", "0-11,96-107"),
+        ("b1cmd", "1", "12-23,108-119"),
+    ):
+        argv, env = by_cmd[cmd]
+        assert env["CUDA_VISIBLE_DEVICES"] == dev
+        assert argv[argv.index("taskset") + 2] == cpus
+    argv, env = by_cmd["c1cmd"]
+    assert env["CUDA_VISIBLE_DEVICES"] == "2" and "taskset" not in argv
+    argv, env = by_cmd["headcmd"]
+    assert "CUDA_VISIBLE_DEVICES" not in env and "taskset" not in argv
+    order = [x[-1] for x in fake.steps()]
+    assert order[0] == "headcmd" and order[-1] == "tailcmd"
+    assert order.index("c1cmd") < order.index("c2cmd")
+    assert {n: rec["status"] for n, rec in r.records.items()} == dict.fromkeys(
+        ["head", "a1", "b1", "c1", "c2", "tail"], "ok"
+    )
+    st = json.loads((tmp_path / "work" / "stages.json").read_text())["stages"]
+    assert set(st) >= {"a1", "b1", "c1", "c2"}
+
+
+def test_env_layers_defaults_then_track_then_stage(tmp_path):
+    tracks = {"g0": {"env": {"CUDA_VISIBLE_DEVICES": "0", "CACHE": "{work}/c0"}}}
+    c = load(tmp_path, [
+        shell("a", track="g0", env={"CUDA_VISIBLE_DEVICES": "7"}),
+        shell("b", track="g0"),
+        shell("c"),
+    ], tracks=tracks, defaults={"env": {"CACHE": "{work}/shared", "X": "1"}})  # fmt: skip
+    a, b, d = (campaign.stage_env(c, st) for st in c.stages)
+    work = str(tmp_path / "work")
+    assert (a["CUDA_VISIBLE_DEVICES"], a["CACHE"], a["X"]) == ("7", f"{work}/c0", "1")
+    assert (b["CUDA_VISIBLE_DEVICES"], b["CACHE"]) == ("0", f"{work}/c0")
+    assert "CUDA_VISIBLE_DEVICES" not in d and d["CACHE"] == f"{work}/shared"
+
+
+def test_tracks_really_run_at_the_same_time(tmp_path):
+    import threading
+
+    c = load(tmp_path, _track_stages(), tracks=TRACKS)
+    meet = threading.Barrier(
+        3, timeout=10
+    )  # broken (and the test fails) if they ran in turn
+    met: list[str] = []
+
+    def hook(inner, env):
+        if inner[-1] in ("a1cmd", "b1cmd", "c1cmd"):
+            meet.wait()
+            met.append(inner[-1])
+
+    r = runner(c, Fake(None, hook=hook), Clock())
+    assert r.run() == 0
+    assert sorted(met) == ["a1cmd", "b1cmd", "c1cmd"]
+
+
+def test_a_failed_track_stage_does_not_stop_the_other_tracks(tmp_path):
+    c = load(tmp_path, _track_stages(), tracks=TRACKS)
+    calls = []
+
+    def ex(argv, env):
+        inner = campaign_inner(argv)
+        calls.append(inner[-1])
+        return (1 if inner[-1] == "b1cmd" else 0), "", 1.0
+
+    r = runner(c, ex, Clock())
+    assert r.run() == 1
+    assert r.records["b1"]["status"] == "failed"
+    assert r.records["c2"]["status"] == "ok" and r.records["tail"]["status"] == "ok"
+
+
+def test_an_abort_in_a_track_marks_its_stage_interrupted_and_stops_the_rest(tmp_path):
+    import threading
+
+    c = load(tmp_path, _track_stages(), tracks=TRACKS)
+    r = None
+    ran: list[str] = []
+    running = threading.Barrier(3, timeout=10)
+    aborted = threading.Barrier(3, timeout=10)
+
+    def ex(argv, env):
+        inner = campaign_inner(argv)
+        if inner[0] == "aws":
+            return 0, "", 0.0
+        ran.append(inner[-1])
+        if inner[-1] in ("a1cmd", "b1cmd", "c1cmd"):
+            running.wait()  # all three running, then the signal handler's abort kills them
+            if inner[-1] == "a1cmd":
+                r.abort.set()
+            aborted.wait()
+            return 143, "", 1.0
+        return 0, "", 1.0
+
+    r = runner(c, ex, Clock())
+    assert r.run() == 1
+    assert {r.records[n]["status"] for n in ("a1", "b1", "c1")} == {"interrupted"}
+    assert "c2cmd" not in ran and "tailcmd" not in ran
+
+
+@needs_timeout
+@pytest.mark.skipif(shutil.which("taskset") is None, reason="needs taskset (Linux)")
+def test_real_tracks_overlap_pinned_with_their_env(tmp_path):
+    """Real processes: both tracks' steps run at once, each pinned and with its track's env."""
+    tracks = {t: {"env": {"TRACK_GPU": t}, "cpus": "0"} for t in ("x", "y")}
+
+    def step(t):
+        f = shlex.quote(str(tmp_path / f"{t}.txt"))
+        return (
+            f"echo $TRACK_GPU $(taskset -pc $$ | sed 's/.*: //') > {f}; "
+            f"touch {shlex.quote(str(tmp_path))}/{t}.up; "
+            f"for i in $(seq 100); do [ -e {shlex.quote(str(tmp_path))}/x.up ] && "
+            f"[ -e {shlex.quote(str(tmp_path))}/y.up ] && exit 0; sleep 0.1; done; exit 1"
+        )
+
+    c = load(tmp_path, [shell("sx", step("x"), track="x"), shell("sy", step("y"), track="y")],
+             tracks=tracks)  # fmt: skip
+    r = campaign.Runner(c, executor=hrun.execute, out=lambda _: None, sync=False)
+    assert (
+        r.run() == 0
+    )  # each step waits (<= 10 s) for the other to be up: both ran at once
+    assert (tmp_path / "x.txt").read_text().split() == ["x", "0"]
+    assert (tmp_path / "y.txt").read_text().split() == ["y", "0"]
+
+
+def test_plan_runs_tracks_side_by_side(tmp_path, capsys):
+    c = load(tmp_path, _track_stages(), tracks=TRACKS)
+    rows = {r["stage"]: r for r in campaign.plan(c, T0)}
+    assert rows["a1"]["start"] == rows["b1"]["start"] == rows["c1"]["start"] == T0 + 600
+    assert rows["c2"]["start"] == T0 + 900
+    assert rows["tail"]["start"] == T0 + 1800  # after the longest track (g2: 300 + 900)
+    assert rows["a1"]["track"] == "g0" and rows["head"]["track"] is None
+    assert campaign.critical_budget(c) == 600 + 1200 + 600
+    campaign.print_plan(c, T0)
+    out = capsys.readouterr().out
+    assert "track g2" in out and "total budget 0:40:00" in out
+
+
 # ---------------------------------------------------------------------------- sync, records
 
 

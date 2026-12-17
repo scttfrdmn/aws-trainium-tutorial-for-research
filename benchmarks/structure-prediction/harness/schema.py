@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 RESULT_SCHEMA = "sp-result/1.1"
-COST_SCHEMA = "sp-cost/1.4"
+COST_SCHEMA = "sp-cost/1.5"
 # 1.1 appends optional fields/columns (variant, max_msa_seqs, precision, dtype_audit; per-sample
 # and end-to-end batch cost columns). 1.0 documents remain valid. sp-cost/1.2 appends the
 # Capacity Block price basis, the price source and the accuracy-gate verdict (#75, #103).
@@ -20,6 +20,8 @@ COST_SCHEMA = "sp-cost/1.4"
 # never the headline: capacity is rarely or never there, and trn2 is Capacity-Block-only).
 # sp-cost/1.4 appends the port commit and the opt-in tuning flags of a row (port tuned and GPU
 # tuned rows are separate platforms, never merged with the as-published ones; #138).
+# sp-cost/1.5 appends price_share: the share of the instance a row is priced at (1 of 8 GPUs of a
+# p5en.48xlarge when each GPU ran its own row; 1.0 for a whole instance; #162).
 RESULT_SCHEMAS = ("sp-result/1.0", RESULT_SCHEMA)
 
 BACKENDS = ("neuron", "gpu", "openfold-trt", "cpu")
@@ -118,6 +120,8 @@ COST_COLUMNS = (
     # 1.4
     "port_rev",
     "tuning",
+    # 1.5
+    "price_share",
 )
 
 

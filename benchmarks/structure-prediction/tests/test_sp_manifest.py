@@ -75,6 +75,20 @@ def test_gpu_inventory_parses_nvidia_smi():
     assert inv["gpus"][0]["name"].startswith("NVIDIA RTX PRO 6000")
     assert inv["cuda_version"] == "13.0"
     assert inv["driver_version"] == "580.82.07"
+    assert inv["visible_devices"] is None  # all of them
+    assert (
+        m.gpu_inventory(host.run, {"CUDA_VISIBLE_DEVICES": "3"})["visible_devices"]
+        == "3"
+    )
+
+
+def test_host_records_the_vcpus_this_process_may_use():
+    h = m.host_resources("MemTotal:       16384000 kB\n")
+    assert h["vcpus"] >= 1 and h["ram_gib"] == 15.6
+    if hasattr(__import__("os"), "sched_getaffinity"):
+        assert 1 <= h["cpu_affinity"] <= h["vcpus"]
+    else:  # macOS
+        assert h["cpu_affinity"] is None
 
 
 def test_off_ec2_records_errors_and_no_prices(fake_manifest_kwargs):
@@ -127,7 +141,7 @@ def test_manifest_records_distributions_and_cache_hashes(
     (cache / "mols").mkdir()  # directories are not hashed
     kw = {**fake_manifest_kwargs, "environ": {"BOLTZ_CACHE": str(cache)}}
     doc = m.capture_manifest(accelerator="cpu", **kw)
-    assert doc["schema"] == "sp-manifest/1.1"
+    assert doc["schema"] == "sp-manifest/1.2"
     assert doc["distributions"]["rdkit"] == "2026.9.2"
     import hashlib
 

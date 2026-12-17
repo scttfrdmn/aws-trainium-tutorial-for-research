@@ -343,3 +343,15 @@ def test_gpu_tuned_warmbatch_is_a_tuned_cost_row(tmp_path):
     }
     t = next(r for r in rows if r["platform"].endswith("]") and r["target_id"] == "A")
     assert t["ran"] is True and t["tuning"] == "BOLTZ_FIX_SKIP_NULL_GUIDANCE=1"
+
+
+def test_gpu_runs_on_the_callers_visible_gpu(tmp_path, monkeypatch):
+    """A campaign track's CUDA_VISIBLE_DEVICES reaches Boltz (#162); unset, GPU 0 as before."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert backends.build(_cfg(tmp_path)).env["CUDA_VISIBLE_DEVICES"] == "0"
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5")
+    g = backends.build(_cfg(tmp_path, skip_null_guidance=True))
+    assert (
+        g.env["CUDA_VISIBLE_DEVICES"] == "5"
+        and g.profile_env["CUDA_VISIBLE_DEVICES"] == "5"
+    )

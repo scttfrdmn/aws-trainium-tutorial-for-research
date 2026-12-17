@@ -78,6 +78,28 @@ TTL. The exit codes:
 | 2 | config error |
 | 128+N | signal N |
 
+**Tracks** (exclusive mode only; #162). Top-level `tracks` names a set of env settings and a CPU
+set per track, for example one GPU each:
+
+```yaml
+tracks:
+  s: {env: {CUDA_VISIBLE_DEVICES: "0"}, cpus: "0-11,96-107"}
+  k: {env: {CUDA_VISIBLE_DEVICES: "4"}, cpus: "48-59,144-155"}
+```
+
+A stage with `track: s` gets that env (the defaults' env, then the track's, then the stage's own;
+the nearest wins), and its steps run under `taskset -c` with that CPU set. Consecutive track
+stages form a run. Each track in the run starts in its own thread when the run starts and runs
+its stages in order. A stage without a track waits until every track has finished. A `when` may
+name a stage on the same track or one before the run, never one on another track of the same run
+(which has no defined order). The deadline guard applies to each stage as usual. The dry-run plan
+starts every track with the run and counts the run's longest track in the total. A signal stops
+every track: the running stages are recorded `interrupted`, and no new stage starts. On GPU hosts
+`harness.run` hands the track's `CUDA_VISIBLE_DEVICES` to Boltz. The manifest records it
+(`accelerator.visible_devices`) along with the vCPUs the run may use (`host.cpu_affinity`), and
+the cost table prices the row at those GPUs' share of the instance (`price_share`, sp-cost/1.5).
+`blocks/gpu-tracks.yaml` runs the GPU-tuned rows one per GPU on a p5en.48xlarge.
+
 ## The two modes
 
 **exclusive:** a box we own. There are no locks, and the stages use the cores they ask for.
