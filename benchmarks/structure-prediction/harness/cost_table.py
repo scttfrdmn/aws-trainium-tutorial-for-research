@@ -386,6 +386,7 @@ def _gate_for(
     agb: int | None = None,
     mps: int | None = None,
     tuning: str = "",
+    instance_type: str | None = None,
 ) -> dict[str, Any] | None:
     """The calibrated gate result whose accuracy-run filter is this platform (primary rows).
 
@@ -394,10 +395,15 @@ def _gate_for(
     are never labelled with a verdict measured on other runs. Non-default port settings must
     match exactly: a gate result names them as `atom_graph_break` / `max_parallel_samples`
     (absent = the port default), so a verdict never crosses configurations. So must the tuning
-    flags: a gate result names them as `tuning` (absent = untuned; see `_gate_tuning`).
+    flags: a gate result names them as `tuning` (absent = untuned; see `_gate_tuning`). A gate
+    result naming an `instance_type` (top level, or in `acc`) covers that instance type only, so
+    one GPU's verdict never labels another's rows; without one it covers every instance type.
     """
     for g in gates:
         acc = g.get("acc") or {}
+        gi = g.get("instance_type", acc.get("instance_type"))
+        if gi and gi != instance_type:
+            continue
         if g.get("atom_graph_break") != agb or g.get("max_parallel_samples") != mps:
             continue
         if _gate_tuning(g) != tuning:
@@ -509,7 +515,7 @@ def build_rows(
         gate = (
             None
             if variant
-            else _gate_for(gates, backend, lnc, ds, workers, agb, mps, tuning)
+            else _gate_for(gates, backend, lnc, ds, workers, agb, mps, tuning, inst)
         )
         plat_rows = []
         for tid, all_docs in sorted(per_target.items()):
