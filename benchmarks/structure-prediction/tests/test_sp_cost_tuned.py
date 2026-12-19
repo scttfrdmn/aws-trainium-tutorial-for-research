@@ -214,6 +214,37 @@ def test_gate_matches_tuning(tmp_path):
     assert m[tuned]["accuracy_gate"] is None and m[plain]["accuracy_gate"] is None
 
 
+def test_gate_naming_an_instance_type_covers_that_type_only(tmp_path):
+    _g7e(tmp_path / "g7e")
+    for s in (0, 1):  # a second GPU type with the same settings
+        for tid, tok in (("T1", 100), ("T2", 200)):
+            write_result(tmp_path / "p5", tid, s, backend="gpu", lnc=None, workers=1, tokens=tok,
+                         model_s=7.0, inst="p5.4xlarge", od=6.9, spot=None)  # fmt: skip
+    g = {"method": "calibrated/3", "phase_pass": True, "reasons": [], "cap_exceeded": [], "incomplete": [],
+         "acc": {"variant": "", "backend": "gpu", "diffusion_samples": "1"}}  # fmt: skip
+    g7e, p5 = "g7e.2xlarge gpu", "p5.4xlarge gpu"
+    # without an instance type a gate covers both GPUs (older gate files still attach)
+    m = _means(ct.build_rows(tmp_path, TARGETS, {}, {}, gates=[g]))
+    assert m[g7e]["accuracy_gate"] == m[p5]["accuracy_gate"] == "calibrated/3 PASS"
+    # naming one covers that type only, at the top level or in the accuracy filter
+    for named in ({**g, "instance_type": "p5.4xlarge"},
+                  {**g, "acc": {**g["acc"], "instance_type": "p5.4xlarge"}}):  # fmt: skip
+        m = _means(ct.build_rows(tmp_path, TARGETS, {}, {}, gates=[named]))
+        assert m[p5]["accuracy_gate"] == "calibrated/3 PASS"
+        assert m[g7e]["accuracy_gate"] is None
+    # each type then takes its own verdict
+    fail = {
+        **g,
+        "instance_type": "g7e.2xlarge",
+        "phase_pass": False,
+        "reasons": ["incomplete: T2"],
+    }
+    m = _means(ct.build_rows(tmp_path, TARGETS, {}, {},
+                             gates=[{**g, "instance_type": "p5.4xlarge"}, fail]))  # fmt: skip
+    assert m[p5]["accuracy_gate"] == "calibrated/3 PASS"
+    assert m[g7e]["accuracy_gate"].startswith("calibrated/3 FAIL")
+
+
 def test_comparison_reference_stays_stock_gpu(tmp_path):
     _g7e(tmp_path / "g")
     _g7e(tmp_path / "gt", env={"BOLTZ_FIX_SKIP_NULL_GUIDANCE": "1"}, model_s=6.0)
