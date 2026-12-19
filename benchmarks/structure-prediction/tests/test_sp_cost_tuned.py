@@ -75,6 +75,50 @@ def test_tuning_flags_canonical_and_off_values():
     assert ct.tuning_of(gpu_env, "gpu") == "BOLTZ_FIX_SKIP_NULL_GUIDANCE=1"
 
 
+def test_port_defaults_tune_only_at_another_value():
+    base = {"BOLTZ_NEURON_TRIMUL_NKI": "fused"}
+    # the port's own default (K62 on, the stock trimul MSA / tail paths) is as published
+    k62 = {**base, "BOLTZ_NEURON_K62": "1", "BOLTZ_NEURON_K62_MAX_N": "512",
+           "BOLTZ_NEURON_TRIMUL_NKI_MSA": "stock", "BOLTZ_NEURON_TRIMUL_NKI_TAIL": "Stock"}  # fmt: skip
+    assert ct.tuning_of(k62) == "BOLTZ_NEURON_TRIMUL_NKI=fused"
+    # turning a default off, or another value, is tuning: K62=0 is labelled, not dropped
+    w11 = {**base, "BOLTZ_NEURON_K62": "0", "BOLTZ_NEURON_TRIMUL_NKI_MSA": "nki",
+           "BOLTZ_NEURON_K62_MAX_N": "0"}  # fmt: skip
+    t = ct.tuning_of(w11)
+    assert t == (
+        "BOLTZ_NEURON_K62=0 BOLTZ_NEURON_K62_MAX_N=0 BOLTZ_NEURON_TRIMUL_NKI=fused "
+        "BOLTZ_NEURON_TRIMUL_NKI_MSA=nki"
+    )
+    assert (
+        ct.tuning_label(t)
+        == " tuned[K62=0,K62_MAX_N=0,TRIMUL_NKI=fused,TRIMUL_NKI_MSA=nki]"
+    )
+    # a gate spec reads the same way, so it matches its row
+    assert ct._gate_tuning(
+        {"tuning": "BOLTZ_NEURON_K62=1 BOLTZ_NEURON_TRIMUL_NKI=fused"}
+    ) == (ct.tuning_of(k62))
+    spec = "BOLTZ_NEURON_K62=0,BOLTZ_NEURON_K62_MAX_N=0,BOLTZ_NEURON_TRIMUL_NKI=fused,BOLTZ_NEURON_TRIMUL_NKI_MSA=nki"  # noqa: E501
+    assert ct._gate_tuning({"tuning": spec}) == t
+
+
+def test_runs_differing_only_in_port_defaults_are_separate_platforms(tmp_path):
+    # window 12: the K-62 rows ran before the window-11 rows (K62=0, NKI MSA trimul); the
+    # later runs must not supersede the earlier ones as the same platform
+    base = {"BOLTZ_NEURON_SKIP_NULL_GUIDANCE": "1", "BOLTZ_NEURON_TRIMUL_NKI": "fused"}
+    _trn2(tmp_path / "k62", model_s=9.0, env={**base, "BOLTZ_NEURON_K62": "1"})
+    _trn2(tmp_path / "w11", env={**base, "BOLTZ_NEURON_K62": "0",
+                                  "BOLTZ_NEURON_TRIMUL_NKI_MSA": "nki"})  # fmt: skip
+    means = _means(ct.build_rows(tmp_path, TARGETS, {}, {}))
+    k62 = "trn2.3xlarge neuron LNC=2 x4 tuned[SKIP_NULL_GUIDANCE,TRIMUL_NKI=fused]"
+    w11 = (
+        "trn2.3xlarge neuron LNC=2 x4 "
+        "tuned[K62=0,SKIP_NULL_GUIDANCE,TRIMUL_NKI=fused,TRIMUL_NKI_MSA=nki]"
+    )
+    assert sorted(means) == sorted([k62, w11])
+    assert means[k62]["dl_s_per_structure"] == pytest.approx(9.0 / 4)
+    assert means[w11]["dl_s_per_structure"] == pytest.approx(10.0 / 4)
+
+
 def test_tuned_rows_are_separate_labelled_primary_platforms(tmp_path):
     _trn2(tmp_path / "plain")
     _trn2(tmp_path / "tuned", model_s=8.0, env={

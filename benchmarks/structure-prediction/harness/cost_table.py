@@ -47,7 +47,8 @@ Definitions (fixed with the schema; later phases append rows, never redefine col
   accuracy gate; it never merges with the as-published rows. The flags come from the run
   manifest's recorded environment (plus the result's run env); `port_rev` is the boltz-neuron
   commit of neuron rows. A label only names the port commit when one platform ran on more than
-  one. Untuned labels are unchanged.
+  one. Untuned labels are unchanged. A flag the port itself defaults on (`PORT_DEFAULTS`,
+  e.g. BOLTZ_NEURON_K62=1) tunes a row only at another value, so K62=0 is labelled.
 """
 
 from __future__ import annotations
@@ -77,9 +78,24 @@ TUNING_FLAGS = (
     "BOLTZ_NEURON_FUSED_STEP",
     "BOLTZ_NEURON_TRIMUL_LAYOUT",
     "BOLTZ_NEURON_K24_",
+    "BOLTZ_NEURON_TRIMUL_NKI",  # the fork's NKI trimul glue (#80) and its _MSA / _TAIL modes
+    "BOLTZ_NEURON_TRIMUL_NKI_",
+    "BOLTZ_NEURON_K62",  # upstream's packed triangle-attention core and its knobs
+    "BOLTZ_NEURON_K62_",
     "BOLTZ_FIX_SKIP_NULL_GUIDANCE",  # the harness's GPU hook (harness.null_guidance)
     "BOLTZ_FIX_COMPILE",  # stock Boltz's torch.compile switches (harness.gpu_tuning)
 )
+# Tuning flags the port sets itself (boltz_neuron.preamble's setdefault, or a module default):
+# the as-published value is not tuning, any other value is, off values ("0") included.
+PORT_DEFAULTS = {
+    "BOLTZ_NEURON_K62": "1",
+    "BOLTZ_NEURON_K62_MAX_N": "512",
+    "BOLTZ_NEURON_K62_BIAS": "pe",
+    "BOLTZ_NEURON_K62_PT": "dman",
+    "BOLTZ_NEURON_K62_V3_MIN_N": "0",
+    "BOLTZ_NEURON_TRIMUL_NKI_MSA": "stock",
+    "BOLTZ_NEURON_TRIMUL_NKI_TAIL": "stock",
+}
 # A comma separates two flags only before a flag name: BOLTZ_FIX_COMPILE's value is a list.
 _SPEC_SPLIT = re.compile(r"[\s;]+|,(?=\s*[A-Z][A-Z0-9_]*(?:=|[\s,;]|$))")
 OFF_VALUES = ("", "0", "false", "no", "off")
@@ -108,16 +124,24 @@ def _flag_value(name: str, value: str) -> str:
     return value
 
 
+def _tunes(name: str, value: str) -> bool:
+    """True when `value` of tuning flag `name` departs from the as-published port."""
+    if name in PORT_DEFAULTS:
+        return value.lower() != PORT_DEFAULTS[name]
+    return value.lower() not in OFF_VALUES
+
+
 def tuning_of(env: Mapping[str, Any], backend: str | None = None) -> str:
     """The tuning flags set in `env`, canonical: sorted "FLAG=value", space-separated.
 
-    Off values (unset, "", 0, false, no, off) do not count, so "" is an untuned run. The
-    BOLTZ_NEURON_* flags are read by the port only, so they never tune a row of another backend.
+    Off values (unset, "", 0, false, no, off) do not count, so "" is an untuned run; for a flag
+    in PORT_DEFAULTS only its default does not count. The BOLTZ_NEURON_* flags are read by the
+    port only, so they never tune a row of another backend.
     """
     out = []
     for k, v in env.items():
         val = str(v).strip()
-        if not is_tuning_flag(k) or val.lower() in OFF_VALUES:
+        if not is_tuning_flag(k) or not _tunes(k, val):
             continue
         if backend not in (None, "neuron") and k.startswith("BOLTZ_NEURON_"):
             continue
@@ -160,7 +184,7 @@ def _gate_tuning(g: Mapping[str, Any]) -> str:
     for item in items:
         k, eq, v = item.partition("=")
         k, v = k.strip(), (v.strip() if eq else "1")
-        if v.lower() not in OFF_VALUES:
+        if _tunes(k, v):
             out.append(f"{k}={_flag_value(k, v)}")
     return " ".join(sorted(out))
 
