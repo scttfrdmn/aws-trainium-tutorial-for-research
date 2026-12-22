@@ -886,7 +886,13 @@ def compile_only_env(c: Campaign, st: Stage) -> dict[str, str]:
     """Env for an off-box compile-only stage: COMPILE_ONLY_ENV plus the port's trn2 defaults."""
     env = dict(COMPILE_ONLY_ENV)
     pre = c.repo_path("boltz-neuron") / "boltz_neuron" / "preamble.py"
-    if pre.exists() and st.lnc is not None:
+    try:
+        # an untraversable parent (a box path such as /home/ubuntu on another host) raises
+        # PermissionError from exists(); treat it like a missing checkout
+        has_pre = pre.exists()
+    except OSError:
+        has_pre = False
+    if has_pre and st.lnc is not None:
         lnc1k = str(st.env.get("BOLTZ_NEURON_LNC1_KERNELS", "0")) == "1"
         env.update(port_trn2_defaults(pre, st.lnc, lnc1k))
     return env

@@ -1385,6 +1385,20 @@ def test_stage_env_never_sets_path():
         assert not any("PATH" in campaign.stage_env(c, st) for st in c.stages), b.name
 
 
+def test_compile_only_env_survives_an_unreadable_checkout_path(monkeypatch):
+    """CI 12-22: the runner's /home/ubuntu is untraversable, so exists() raised PermissionError."""
+    b = next(iter(sorted(BLOCKS.glob("*.yaml"))))
+    c = campaign.load(b, {"deadline": DEADLINE})
+
+    def denied(self):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(campaign.Path, "exists", denied)
+    for st in c.stages:
+        env = campaign.compile_only_env(c, st)
+        assert set(campaign.COMPILE_ONLY_ENV) <= set(env)
+
+
 @pytest.mark.parametrize("how", ["flag", "env"])
 def test_run_sh_keep_on_fail_writes_the_failed_file_instead(tmp_path, how):
     """#134 window 10: a setup failure wrote the completion file and spored killed the box."""
