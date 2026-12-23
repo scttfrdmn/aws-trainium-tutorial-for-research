@@ -82,6 +82,8 @@ TUNING_FLAGS = (
     "BOLTZ_NEURON_TRIMUL_NKI_",
     "BOLTZ_NEURON_K62",  # upstream's packed triangle-attention core and its knobs
     "BOLTZ_NEURON_K62_",
+    "BOLTZ_NEURON_TRANSITION_NKI",  # the fork's fused NKI pair transition (#80) and its knobs
+    "BOLTZ_NEURON_TRANSITION_NKI_",
     "BOLTZ_FIX_SKIP_NULL_GUIDANCE",  # the harness's GPU hook (harness.null_guidance)
     "BOLTZ_FIX_COMPILE",  # stock Boltz's torch.compile switches (harness.gpu_tuning)
 )
@@ -95,6 +97,7 @@ PORT_DEFAULTS = {
     "BOLTZ_NEURON_K62_V3_MIN_N": "0",
     "BOLTZ_NEURON_TRIMUL_NKI_MSA": "stock",
     "BOLTZ_NEURON_TRIMUL_NKI_TAIL": "stock",
+    "BOLTZ_NEURON_TRIMUL_NKI_RSTD": "act",
 }
 # A comma separates two flags only before a flag name: BOLTZ_FIX_COMPILE's value is a list.
 _SPEC_SPLIT = re.compile(r"[\s;]+|,(?=\s*[A-Z][A-Z0-9_]*(?:=|[\s,;]|$))")

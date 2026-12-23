@@ -101,6 +101,32 @@ def test_port_defaults_tune_only_at_another_value():
     assert ct._gate_tuning({"tuning": spec}) == t
 
 
+def test_transition_nki_and_rstd_are_tuning():
+    # window 13: the glue row (fused NKI pair transition, GpSimd rstd) must not be labelled as
+    # the plain K-62 row; the rstd module default (act) is as published
+    base = {"BOLTZ_NEURON_TRIMUL_NKI": "fused", "BOLTZ_NEURON_K62": "1"}
+    assert ct.tuning_of({**base, "BOLTZ_NEURON_TRIMUL_NKI_RSTD": "act"}) == (
+        "BOLTZ_NEURON_TRIMUL_NKI=fused"
+    )
+    glue = {
+        **base,
+        "BOLTZ_NEURON_TRANSITION_NKI": "1",
+        "BOLTZ_NEURON_TRIMUL_NKI_RSTD": "gps",
+    }
+    t = ct.tuning_of(glue)
+    assert t == (
+        "BOLTZ_NEURON_TRANSITION_NKI=1 BOLTZ_NEURON_TRIMUL_NKI=fused "
+        "BOLTZ_NEURON_TRIMUL_NKI_RSTD=gps"
+    )
+    assert (
+        ct.tuning_label(t)
+        == " tuned[TRANSITION_NKI,TRIMUL_NKI=fused,TRIMUL_NKI_RSTD=gps]"
+    )
+    assert ct.tuning_of({**base, "BOLTZ_NEURON_TRANSITION_NKI": "0"}) == (
+        "BOLTZ_NEURON_TRIMUL_NKI=fused"
+    )
+
+
 def test_runs_differing_only_in_port_defaults_are_separate_platforms(tmp_path):
     # window 12: the K-62 rows ran before the window-11 rows (K62=0, NKI MSA trimul); the
     # later runs must not supersede the earlier ones as the same platform
